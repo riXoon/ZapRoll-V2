@@ -7,6 +7,7 @@ import SummitRegistrationImportScreen from '../SummitRegistrationImportScreen';
 
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
 jest.mock('expo-file-system', () => ({ File: jest.fn(), Paths: { cache: { uri: 'file:///cache/' } } }));
+jest.mock('expo-file-system/legacy', () => ({ readAsStringAsync: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => ({ SafeAreaView: require('react-native').View }));
 jest.mock('lucide-react-native', () => ({ ArrowLeft: () => null, ExternalLink: () => null, FileSpreadsheet: () => null }));
 jest.mock('../../lib/eventWorkspace', () => ({

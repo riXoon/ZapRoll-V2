@@ -52,8 +52,9 @@ test('uploads raw workbook bytes with the admin token and preview approval heade
   const bytes = new Uint8Array([1, 2, 3]).buffer;
   const path = '/event/registration-import/apply?timeZone=Asia%2FManila';
   await expect(workspaceWorkbookRequest(path, bytes, { 'X-ZapRoll-Import-Preview': 'token' })).resolves.toBe('applied');
-  expect(expoFetch).toHaveBeenCalledWith(`https://api.example.test/api/event-workspace${path}`, {
+  expect(expoFetch).toHaveBeenCalledWith(`https://api.example.test/api/event-workspace${path}`, expect.objectContaining({
     method: 'POST', body: bytes,
+    signal: expect.any(AbortSignal),
     headers: { Authorization: 'Bearer old-token', 'Content-Type': summitWorkbookMime, 'X-ZapRoll-Import-Preview': 'token' },
-  });
+  }));
 });

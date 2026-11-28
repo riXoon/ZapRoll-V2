@@ -35,8 +35,13 @@ begin
   if not exists (select 1 from public.admin_profiles where id = p_admin) then
     raise sqlstate 'PT403' using message = 'An admin profile is required.';
   end if;
-  select * into summit from public.events where id = p_event
-    and id = 'dd191aad-6220-4683-96e0-c82e051acb9c' and event_mode = 'scheduled' for update;
+  if p_preview_token is not null then
+    select * into summit from public.events where id = p_event
+      and id = 'dd191aad-6220-4683-96e0-c82e051acb9c' and event_mode = 'scheduled' for update;
+  else
+    select * into summit from public.events where id = p_event
+      and id = 'dd191aad-6220-4683-96e0-c82e051acb9c' and event_mode = 'scheduled';
+  end if;
   if not found then raise sqlstate 'PT404' using message = 'Summit import event not found.'; end if;
   if summit.lifecycle = 'archived' then raise sqlstate 'PT410' using message = 'This event is archived.'; end if;
   if not exists (select 1 from pg_catalog.pg_timezone_names where name = p_timezone) then

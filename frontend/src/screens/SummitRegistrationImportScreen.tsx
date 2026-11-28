@@ -5,6 +5,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { ArrowLeft, ExternalLink, FileSpreadsheet } from 'lucide-react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { eventLayout } from '../components/eventLayout';
 import { eventPalette as palette } from '../components/eventPalette';
 import { summitWorkbookMime, workspaceRequest, workspaceWorkbookRequest } from '../lib/eventWorkspace';
@@ -57,6 +58,60 @@ const reviewReasons: Record<string, string> = {
   session_full: 'At least one of the selected sessions is full.',
 };
 const maxWorkbookBytes = 3 * 1024 * 1024;
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, '');
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const byteLength = (clean.length * 3) / 4 - padding;
+  const bytes = new Uint8Array(byteLength);
+  let offset = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = BASE64_CHARS.indexOf(clean[i]);
+    const b = BASE64_CHARS.indexOf(clean[i + 1]);
+    const c = clean[i + 2] === '=' ? 0 : BASE64_CHARS.indexOf(clean[i + 2]);
+    const d = clean[i + 3] === '=' ? 0 : BASE64_CHARS.indexOf(clean[i + 3]);
+    const triple = (a << 18) | (b << 12) | (c << 6) | d;
+    if (offset < byteLength) bytes[offset++] = (triple >> 16) & 255;
+    if (offset < byteLength) bytes[offset++] = (triple >> 8) & 255;
+    if (offset < byteLength) bytes[offset++] = triple & 255;
+  }
+  return bytes.buffer;
+}
+
+function readUriViaXhr(uri: string): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', uri, true);
+    xhr.responseType = 'arraybuffer';
+    xhr.onload = () => {
+      if (xhr.response instanceof ArrayBuffer && xhr.response.byteLength > 0) {
+        resolve(xhr.response);
+      } else {
+        reject(new Error('Could not read the selected workbook.'));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Could not read the selected workbook.'));
+    xhr.send();
+  });
+}
+
+async function readPickedWorkbookBytes(asset: DocumentPicker.DocumentPickerAsset, localFile: File | null): Promise<ArrayBuffer> {
+  if (asset.file) return await asset.file.arrayBuffer();
+  try {
+    const b64 = await LegacyFileSystem.readAsStringAsync(asset.uri, { encoding: 'base64' });
+    if (b64) return base64ToArrayBuffer(b64);
+  } catch {
+    // Fall back to XHR / File API if legacy FileSystem cannot read this URI.
+  }
+  try {
+    return await readUriViaXhr(asset.uri);
+  } catch {
+    // Final fallback to expo-file-system File API.
+  }
+  if (localFile) return await localFile.arrayBuffer();
+  throw new Error('Could not read the selected workbook.');
+}
 
 function Button({ label, onPress, disabled, primary }: {
   label: string; onPress: () => void; disabled?: boolean; primary?: boolean;
@@ -120,17 +175,23 @@ export default function SummitRegistrationImportScreen({ route, navigation }: Pr
     setError('');
     const request = ++pickerVersion.current;
     try {
-      const selection = await DocumentPicker.getDocumentAsync({ type: summitWorkbookMime, copyToCacheDirectory: true, base64: false });
+      const selection = await DocumentPicker.getDocumentAsync({
+        type: [summitWorkbookMime, 'application/octet-stream', '*/*'],
+        // On Android in Expo Go, copyToCacheDirectory: true writes outside ExperienceData/ where FileSystem blocks reads.
+        // Keeping copyToCacheDirectory: false on Android returns a readable content:// URI via ContentResolver.
+        copyToCacheDirectory: Platform.OS === 'ios',
+        base64: false,
+      });
       if (request !== pickerVersion.current || selection.canceled) return;
       const asset = selection.assets[0];
       await perform('reading', async () => {
         const localFile = asset.file ? null : new File(asset.uri);
         try {
           if (!/\.xlsx$/i.test(asset.name)) throw new Error('Choose an Excel .xlsx workbook.');
-          if ((asset.size ?? asset.file?.size ?? localFile?.size ?? 0) > maxWorkbookBytes) {
+          if ((asset.size ?? asset.file?.size ?? 0) > maxWorkbookBytes) {
             throw new Error('Choose an Excel workbook of 3 MB or less.');
           }
-          const bytes = await (asset.file ?? localFile)?.arrayBuffer();
+          const bytes = await readPickedWorkbookBytes(asset, localFile);
           if (!bytes?.byteLength) throw new Error('The selected workbook is empty.');
           if (bytes.byteLength > maxWorkbookBytes) throw new Error('Choose an Excel workbook of 3 MB or less.');
           setWorkbook({ name: asset.name, bytes });

@@ -18,7 +18,34 @@ function workbookError(message) {
 function text(value) {
   if (typeof value === 'string') return value.trim();
   if (Array.isArray(value?.richText)) return value.richText.map(part => part.text).join('').trim();
+  // Google Sheets exports email cells as ExcelJS hyperlink objects: { text, hyperlink }
+  if (value && typeof value === 'object') {
+    if ('text' in value) {
+      const inner = text(value.text);
+      if (inner) return inner;
+    }
+    if (typeof value.hyperlink === 'string') {
+      return value.hyperlink.replace(/^mailto:/i, '').trim();
+    }
+    if ('result' in value) {
+      return text(value.result);
+    }
+  }
   return '';
+}
+
+function contactText(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const digits = String(Math.trunc(value));
+    // Restore leading 0 stripped by Excel/Sheets for 10-digit Philippine mobile numbers (9XXXXXXXXX)
+    return /^9\d{9}$/.test(digits) ? `0${digits}` : digits;
+  }
+  return text(value);
+}
+
+function studentNumberText(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value).trim();
+  return text(value);
 }
 
 function timeStamp(value, uses1904) {
@@ -40,8 +67,9 @@ function readRow(row, uses1904) {
   const category = categories.find(label => label.toLowerCase() === categoryAnswer.toLowerCase()) ?? 'Other';
   const program = studentPrograms.find(name => category === `${name} Student`);
   const role = program ? 'Student' : category;
-  const studentNumber = answer(7);
+  const studentNumber = studentNumberText(value(7));
   const studentKey = program ? studentNumber.replace(/\s/g, '').replace(/[‐‑‒–—−]/g, '-').toUpperCase() : '';
+  const contactNumber = contactText(value(5));
   const submittedLocal = timeStamp(value(1), uses1904);
   const day1 = answer(9), day2 = answer(10), day3 = answer(11);
   const consent = answer(15).replace(/\s+/g, ' ').toLowerCase();
@@ -51,10 +79,9 @@ function readRow(row, uses1904) {
   if (!emailPattern.test(email) || email.length > 254) notes.push('invalid_email');
   if (!submittedLocal) notes.push('invalid_timestamp');
   if (!categoryAnswer) notes.push('missing_category');
-  if ((program && !/^[A-Z\d][A-Z\d-]{0,63}$/.test(studentKey)) || typeof value(7) === 'number') {
+  if (program && (typeof value(7) === 'number' || !/^[A-Z\d][A-Z\d-]{0,63}$/.test(studentKey))) {
     notes.push('invalid_student_number');
   }
-  if (typeof value(5) === 'number') notes.push('contact_number_not_text');
   if (!day1 || !day2 || (value(11) !== null && !day3 && typeof value(11) !== 'string')) notes.push('invalid_session_choice');
   if (!/^i have read and understood\b.*\band agree to the collection\b/.test(consent)) {
     notes.push(/\bdo not agree\b/.test(consent) ? 'privacy_declined' : 'privacy_unrecognized');
@@ -66,7 +93,7 @@ function readRow(row, uses1904) {
       ? { participant_category_other: categoryAnswer } : {}),
     ...(program ? { student_number: studentNumber, student_program: program }
       : studentNumber ? { google_forms_student_number_answer: studentNumber } : {}),
-    contact_number: answer(5), year_and_section: answer(6),
+    contact_number: contactNumber, year_and_section: answer(6),
     day_1_session_preference: day1, day_2_session_preference: day2, day_3_session_preference: day3,
     activity_concerns: answer(12), special_requirements: answer(13), referral_source: answer(14),
     privacy_acknowledgment: answer(15),

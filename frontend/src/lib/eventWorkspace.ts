@@ -23,15 +23,32 @@ export function clearWorkspaceCache() {
 }
 
 async function workspaceFetch<T>(
-  path: string, request: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }, fetcher = fetch,
+  path: string,
+  request: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> },
+  fetcher = fetch,
+  timeoutMs = 25000,
 ): Promise<T> {
   const { data: { session }, error } = await supabase.auth.getSession();
   if (isAuthRetryableFetchError(error)) throw new Error('Could not reach the sign-in service. Try again in a moment.');
   if (!session) throw new Error('Sign in to manage events.');
-  const send = (token: string) => fetcher(`${API_URL}/api/event-workspace${path}`, {
-    ...request,
-    headers: { ...request.headers, Authorization: `Bearer ${token}` },
-  });
+  const send = async (token: string) => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetcher(`${API_URL}/api/event-workspace${path}`, {
+        ...request,
+        ...(controller ? { signal: controller.signal } : {}),
+        headers: { ...request.headers, Authorization: `Bearer ${token}` },
+      });
+    } catch (cause) {
+      if (cause instanceof Error && cause.name === 'AbortError') {
+        throw new Error('The request timed out. Check your connection and try again.');
+      }
+      throw cause;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
   let response = await send(session.access_token);
   if (response.status === 401) {
     const rejected = await response.json().catch(() => null);
@@ -75,7 +92,7 @@ export const summitWorkbookMime = 'application/vnd.openxmlformats-officedocument
 export async function workspaceWorkbookRequest<T>(path: string, body: ArrayBuffer, headers?: Record<string, string>): Promise<T> {
   const result = await workspaceFetch<T>(path, {
     method: 'POST', body, headers: { 'Content-Type': summitWorkbookMime, ...headers },
-  }, expoFetch);
+  }, expoFetch, 60000);
   workspaceCache.clear();
   return result;
 }
@@ -99,6 +116,6 @@ export type ScheduledDashboard = {
   attendance: number;
   feedback: number;
   roles: { id: string; name: string; count: number }[];
-  sessions: { id: string; title: string; venue: string; startsAt: string; capacity: number; count: number }[];
+  sessions: { id: string; title: string; venue: string; startsAt: string; capacity: number; count: number; reserved?: number }[];
   recent: { id: string; name: string; role: string; checkedInAt: string }[];
 };

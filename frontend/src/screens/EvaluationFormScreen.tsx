@@ -41,6 +41,11 @@ import { eventPalette as palette } from '../components/eventPalette';
 
 type QuestionType = 'rating' | 'text' | 'choice' | 'likert' | 'privacy' | 'signature' | 'header';
 
+interface QuestionCondition {
+  questionId: string;
+  equals: string;
+}
+
 interface Question {
   id: string;
   type: QuestionType;
@@ -51,6 +56,7 @@ interface Question {
   required: boolean;
   likertScaleType?: 'agreement' | 'quality' | 'frequency' | 'satisfaction' | 'custom';
   hasOther?: boolean;
+  showIf?: QuestionCondition;
 }
 
 interface Page {
@@ -716,6 +722,77 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
                 <Text style={styles.signatureText}>Signature Pad will be rendered here</Text>
               </View>
             )}
+
+            {(() => {
+              const choiceQuestions = pages
+                .flatMap((p) => p.questions)
+                .filter((q) => q.id !== item.id && q.type === 'choice' && (q.options || []).some((opt) => opt.trim().length > 0));
+              if (!choiceQuestions.length && !item.showIf) return null;
+              const triggerQuestion = choiceQuestions.find((q) => q.id === item.showIf?.questionId) || choiceQuestions[0];
+              const triggerOptions = (triggerQuestion?.options || []).filter((opt) => opt.trim().length > 0);
+              return (
+                <View style={styles.subtypeContainer}>
+                  <View style={styles.otherOptionToggle}>
+                    <Text style={styles.otherOptionLabel}>Conditional display (show only when…)</Text>
+                    <TouchableOpacity
+                      accessibilityRole="switch"
+                      accessibilityState={{ checked: Boolean(item.showIf) }}
+                      onPress={() => {
+                        if (item.showIf) {
+                          updateQuestion(item.id, { showIf: undefined });
+                        } else if (triggerQuestion && triggerOptions.length) {
+                          updateQuestion(item.id, {
+                            showIf: { questionId: triggerQuestion.id, equals: triggerOptions[0] },
+                          });
+                        }
+                      }}
+                      style={[styles.toggleBtn, item.showIf && styles.toggleBtnActive]}
+                    >
+                      <View style={[styles.toggleDot, item.showIf && styles.toggleDotActive]} />
+                    </TouchableOpacity>
+                  </View>
+                  {item.showIf && triggerQuestion && (
+                    <View style={{ marginTop: 10, gap: 8 }}>
+                      <Text style={styles.optionsLabel}>When question:</Text>
+                      <View style={[styles.subtypeRow, { flexWrap: 'wrap', marginTop: 0 }]}>
+                        {choiceQuestions.map((cq) => {
+                          const selected = item.showIf?.questionId === cq.id;
+                          const firstOpt = (cq.options || []).find((opt) => opt.trim().length > 0) || '';
+                          return (
+                            <TouchableOpacity
+                              key={cq.id}
+                              onPress={() => updateQuestion(item.id, { showIf: { questionId: cq.id, equals: firstOpt } })}
+                              style={[styles.subtypeBtn, selected && styles.subtypeBtnActive]}
+                            >
+                              <Text style={[styles.subtypeBtnText, selected && styles.subtypeBtnTextActive]}>
+                                {cq.label || cq.id}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      <Text style={styles.optionsLabel}>Equals option:</Text>
+                      <View style={[styles.subtypeRow, { flexWrap: 'wrap', marginTop: 0 }]}>
+                        {triggerOptions.map((opt) => {
+                          const selected = item.showIf?.equals === opt;
+                          return (
+                            <TouchableOpacity
+                              key={opt}
+                              onPress={() => updateQuestion(item.id, { showIf: { questionId: triggerQuestion.id, equals: opt } })}
+                              style={[styles.subtypeBtn, selected && styles.subtypeBtnActive]}
+                            >
+                              <Text style={[styles.subtypeBtnText, selected && styles.subtypeBtnTextActive]}>
+                                {opt}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+                </View>
+              );
+            })()}
           </View>
         ))}
 
