@@ -25,7 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { API_URL } from '../config/api';
 import { useIsFocused } from '@react-navigation/native';
-import { eventLayout } from '../components/eventLayout';
+import { eventLayout, touchHitSlop } from '../components/eventLayout';
 import { eventPalette as palette } from '../components/eventPalette';
 
 const CACHE_KEY = '@participant_registry_cache';
@@ -60,27 +60,67 @@ const ParticipantRow = React.memo(({
   item, 
   activeTab, 
   selectedStudentType, 
-  isSmallScreen, 
+  isCompact, 
   styles, 
-  onCheckIn 
 }: any) => {
+  const isCheckedIn = item.status === 'In';
+  const isWalkIn = item.reg_type === 'walk-in';
+
+  if (isCompact) {
+    const metaParts: string[] = [getDisplayRole(item)];
+    if (activeTab === 'Employee') {
+      if (item.department && item.department !== '-') metaParts.push(item.department);
+    } else if (activeTab === 'Guest') {
+      if (item.guestCategory && item.guestCategory !== '-') metaParts.push(item.guestCategory);
+    } else if (activeTab === 'Student' && selectedStudentType === 'Poster Presenter') {
+      if (item.section && item.section !== '-') metaParts.push(item.section);
+      if (item.metadata?.groupNumber) metaParts.push(`Grp ${item.metadata.groupNumber}`);
+    } else {
+      if (item.year && item.year !== '-') metaParts.push(item.year);
+      if (item.section && item.section !== '-') metaParts.push(item.section);
+      const info = activeTab === 'Student' ? item.studentId : item.extraInfo;
+      if (info && info !== '-') metaParts.push(String(info));
+    }
+
+    return (
+      <View style={styles.compactRow}>
+        <View style={styles.compactTop}>
+          <Text style={styles.nameText} numberOfLines={1}>{item.full_name}</Text>
+          <View style={styles.badgeGroup}>
+            {isWalkIn && (
+              <View style={styles.walkInBadge}>
+                <Text style={styles.walkInText}>Walk-in</Text>
+              </View>
+            )}
+            <View style={[styles.statusBadge, isCheckedIn ? styles.statusCheckedIn : styles.statusPending]}>
+              <Text style={[styles.statusText, { color: isCheckedIn ? palette.emerald.ink : palette.muted }]}>
+                {isCheckedIn ? 'Checked-in' : 'Pending'}
+              </Text>
+            </View>
+          </View>
+        </View>
+        <Text style={styles.compactMeta} numberOfLines={1}>{metaParts.join(' · ')}</Text>
+      </View>
+    );
+  }
+
   return (
-    <View style={[styles.tableRow, isSmallScreen && { paddingVertical: 12 }]}>
-      <View style={[styles.column, { flex: isSmallScreen ? 1.5 : 2 }]}>
-        <Text style={[styles.nameText, isSmallScreen && { fontSize: 13 }]} numberOfLines={1}>{item.full_name}</Text>
-        <Text style={[styles.roleText, isSmallScreen && { fontSize: 10 }]}>{getDisplayRole(item)}</Text>
+    <View style={styles.tableRow}>
+      <View style={[styles.column, { flex: 2 }]}>
+        <Text style={styles.nameText} numberOfLines={1}>{item.full_name}</Text>
+        <Text style={styles.roleText} numberOfLines={1}>{getDisplayRole(item)}</Text>
       </View>
   
       {(activeTab === 'All' || (activeTab === 'Student' && selectedStudentType !== 'Poster Presenter')) && (
         <>
-          <View style={[styles.column, { flex: isSmallScreen ? 0.6 : 0.8 }]}>
-            <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]}>{item.year}</Text>
+          <View style={[styles.column, { flex: 0.8 }]}>
+            <Text style={styles.detailsText} numberOfLines={1}>{item.year}</Text>
           </View>
-          <View style={[styles.column, { flex: isSmallScreen ? 1 : 1.2 }]}>
-            <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>{item.section}</Text>
+          <View style={[styles.column, { flex: 1.2 }]}>
+            <Text style={styles.detailsText} numberOfLines={1}>{item.section}</Text>
           </View>
-          <View style={[styles.column, { flex: isSmallScreen ? 1 : 1.2 }]}>
-            <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>
+          <View style={[styles.column, { flex: 1.2 }]}>
+            <Text style={styles.detailsText} numberOfLines={1}>
               {activeTab === 'Student' ? item.studentId : item.extraInfo}
             </Text>
           </View>
@@ -89,42 +129,33 @@ const ParticipantRow = React.memo(({
   
       {activeTab === 'Employee' && (
         <View style={[styles.column, { flex: 2 }]}>
-          <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>{item.department}</Text>
+          <Text style={styles.detailsText} numberOfLines={1}>{item.department}</Text>
         </View>
       )}
   
       {activeTab === 'Guest' && (
         <View style={[styles.column, { flex: 2 }]}>
-          <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>{item.guestCategory}</Text>
+          <Text style={styles.detailsText} numberOfLines={1}>{item.guestCategory}</Text>
         </View>
       )}
 
       {activeTab === 'Student' && selectedStudentType === 'Poster Presenter' && (
         <>
-          <View style={[styles.column, { flex: isSmallScreen ? 1 : 1.2 }]}>
-            <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>{item.section}</Text>
+          <View style={[styles.column, { flex: 1.2 }]}>
+            <Text style={styles.detailsText} numberOfLines={1}>{item.section}</Text>
           </View>
-          <View style={[styles.column, { flex: isSmallScreen ? 1 : 1.2 }]}>
-            <Text style={[styles.detailsText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>{item.metadata?.groupNumber || '-'}</Text>
+          <View style={[styles.column, { flex: 1.2 }]}>
+            <Text style={styles.detailsText} numberOfLines={1}>{item.metadata?.groupNumber || '-'}</Text>
           </View>
         </>
       )}
   
-      <View style={[styles.column, { flex: isSmallScreen ? 0.8 : 1, alignItems: 'flex-end' }]}>
-        {item.status === 'In' ? (
-          <View style={[styles.statusBadge, { backgroundColor: 'rgba(16, 185, 129, 0.1)' }, isSmallScreen && { paddingHorizontal: 6, paddingVertical: 3 }]}>
-            <Text style={[styles.statusText, { color: '#10b981' }, isSmallScreen && { fontSize: 9 }]}>{isSmallScreen ? 'Scanned' : 'Scanned In'}</Text>
-          </View>
-        ) : onCheckIn ? (
-          <TouchableOpacity 
-            onPress={() => onCheckIn(item)}
-            style={[styles.manualCheckBtn, isSmallScreen && { paddingHorizontal: 8, paddingVertical: 4 }]}
-          >
-            <Text style={[styles.manualCheckText, isSmallScreen && { fontSize: 9 }]}>Check-In</Text>
-          </TouchableOpacity>
-        ) : (
-          <Text style={styles.detailsText}>Pending</Text>
-        )}
+      <View style={[styles.column, { flex: 1, alignItems: 'flex-end' }]}>
+        <View style={[styles.statusBadge, isCheckedIn ? styles.statusCheckedIn : styles.statusPending]}>
+          <Text style={[styles.statusText, { color: isCheckedIn ? palette.emerald.ink : palette.muted }]}>
+            {isCheckedIn ? 'Checked-in' : 'Pending'}
+          </Text>
+        </View>
       </View>
     </View>
   );
@@ -135,8 +166,7 @@ const RegistryListView = React.memo(({
   data,
   tabRole,
   selectedStudentType,
-  isSmallScreen,
-  onCheckIn,
+  isCompact,
   refreshing,
   onRefresh,
   isLoading,
@@ -148,11 +178,10 @@ const RegistryListView = React.memo(({
       item={item} 
       activeTab={tabRole} 
       selectedStudentType={selectedStudentType}
-      isSmallScreen={isSmallScreen}
+      isCompact={isCompact}
       styles={styles}
-      onCheckIn={onCheckIn}
     />
-  ), [tabRole, selectedStudentType, isSmallScreen, onCheckIn, styles]);
+  ), [tabRole, selectedStudentType, isCompact, styles]);
 
   return (
     <FlatList
@@ -182,14 +211,15 @@ const RegistryListView = React.memo(({
 const ParticipantListScreen = ({ navigation, route }: any) => {
   const requestedEventId = route.params?.eventId;
   const { width } = useWindowDimensions();
+  const isCompact = width < 680;
   const isSmallScreen = width < 420;
-  const isExtraSmall = width < 370;
   
   const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
   const [activeTab, setActiveTab] = useState<'All' | 'Student' | 'Employee' | 'Guest'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [localSearchQuery, setLocalSearchQuery] = useState('');
+  const [isFiltersSheetVisible, setIsFiltersSheetVisible] = useState(false);
 
   // Lazy loading states for tabs
   const [studentMounted, setStudentMounted] = useState(false);
@@ -298,12 +328,14 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
 
         const [regs, att] = await Promise.all([
           loadRegistryRows((from, to) => supabase
+            .schema('legacy')
             .from('registrations')
             .select('*, quota:event_quotas(name)')
             .eq('event_id', event.id)
             .order('id')
             .range(from, to)),
           loadRegistryRows((from, to) => supabase
+            .schema('legacy')
             .from('attendance')
             .select('*')
             .eq('event_id', event.id)
@@ -633,33 +665,61 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
     }
   };
 
-  const handleCheckIn = React.useCallback((item: any) => {
-    showAlert("Manual Check-In", `Mark ${item.full_name} as attended?`, "confirm", () => {
-      // Implementation for manual check-in would go here if needed
-    });
-  }, [showAlert]);
+  const activeContextualFilterCount = useMemo(() => {
+    if (activeTab === 'Student') {
+      let count = 0;
+      if (selectedYear !== 'All Years') count++;
+      if (selectedSection !== 'All Sections') count++;
+      if (selectedYear === '4th Year' && selectedStudentType !== 'All Types') count++;
+      if (selectedYear === '4th Year' && selectedStudentType === 'Colloquium' && selectedColloquiumType !== 'All Roles') count++;
+      return count;
+    }
+    if (activeTab === 'Employee' && selectedDept !== 'All Depts') return 1;
+    return 0;
+  }, [activeTab, selectedYear, selectedSection, selectedStudentType, selectedColloquiumType, selectedDept]);
 
+  const resetAllFilters = () => {
+    setSelectedStatus('All Statuses');
+    setSelectedYear('All Years');
+    setSelectedSection('All Sections');
+    setSelectedStudentType('All Types');
+    setSelectedColloquiumType('All Roles');
+    setSelectedDept('All Depts');
+    setSearchQuery('');
+    setLocalSearchQuery('');
+  };
 
+  const turnoutRate = filteredLength > 0 ? Math.round((scannedCount / filteredLength) * 100) : 0;
 
   const renderSkeletonRow = ({ index }: { index: number }) => (
-    <View style={[styles.tableRow, isSmallScreen && { paddingVertical: 12 }]}>
-      <View style={[styles.column, { flex: isSmallScreen ? 1.5 : 2 }]}>
-        <View style={styles.skeletonTextLarge} />
-        <View style={styles.skeletonTextSmall} />
+    isCompact ? (
+      <View style={styles.compactRow}>
+        <View style={styles.compactTop}>
+          <View style={[styles.skeletonTextLarge, { width: '55%', marginBottom: 0 }]} />
+          <View style={styles.skeletonBadge} />
+        </View>
+        <View style={[styles.skeletonTextSmall, { width: '72%', marginTop: 8 }]} />
       </View>
-      <View style={[styles.column, { flex: isSmallScreen ? 0.6 : 0.8 }]}>
-        <View style={styles.skeletonTextMedium} />
+    ) : (
+      <View style={styles.tableRow}>
+        <View style={[styles.column, { flex: 2 }]}>
+          <View style={styles.skeletonTextLarge} />
+          <View style={styles.skeletonTextSmall} />
+        </View>
+        <View style={[styles.column, { flex: 0.8 }]}>
+          <View style={styles.skeletonTextMedium} />
+        </View>
+        <View style={[styles.column, { flex: 1.2 }]}>
+          <View style={styles.skeletonTextMedium} />
+        </View>
+        <View style={[styles.column, { flex: 1.2 }]}>
+          <View style={styles.skeletonTextMedium} />
+        </View>
+        <View style={[styles.column, { flex: 1, alignItems: 'flex-end' }]}>
+          <View style={styles.skeletonBadge} />
+        </View>
       </View>
-      <View style={[styles.column, { flex: isSmallScreen ? 1 : 1.2 }]}>
-        <View style={styles.skeletonTextMedium} />
-      </View>
-      <View style={[styles.column, { flex: isSmallScreen ? 1 : 1.2 }]}>
-        <View style={styles.skeletonTextMedium} />
-      </View>
-      <View style={[styles.column, { flex: isSmallScreen ? 0.8 : 1, alignItems: 'flex-end' }]}>
-        <View style={styles.skeletonBadge} />
-      </View>
-    </View>
+    )
   );
 
   return (
@@ -716,149 +776,127 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
 
       {/* Contextual Filters */}
       <View style={[styles.filterSection, isSmallScreen && { paddingHorizontal: 16 }]}>
-        <View style={[styles.searchBar, isSmallScreen && { paddingHorizontal: 12 }]}>
-          <Search color={palette.blue.ink} size={18} />
-          <TextInput 
-            accessibilityLabel="Search participants"
-            placeholder="Search participants"
-            placeholderTextColor="#94a3b8"
-            style={[styles.searchInput, isSmallScreen && { paddingVertical: 8, fontSize: 13 }]}
-            value={localSearchQuery}
-            onChangeText={setLocalSearchQuery}
-          />
-        </View>
-
-        {/* Global Status Filter */}
-        <View style={[styles.subFilterRow, { marginBottom: 12 }]}>
-          <TouchableOpacity 
-            onPress={() => showPicker("Select Status", ['All Statuses', 'Pre-Registered', 'Checked-in', 'Walk-in'], selectedStatus, setSelectedStatus)}
-            style={[styles.dropdown, selectedStatus !== 'All Statuses' && styles.dropdownActive, { flex: 1 }]}
-          >
-            <View style={styles.dropdownLeft}>
-              <Filter size={12} color={selectedStatus !== 'All Statuses' ? '#3b82f6' : '#64748b'} />
-              <Text style={[styles.dropdownText, selectedStatus !== 'All Statuses' && styles.dropdownTextActive]}>{selectedStatus}</Text>
-            </View>
-            <ChevronDown color={selectedStatus !== 'All Statuses' ? '#3b82f6' : '#64748b'} size={14} />
-          </TouchableOpacity>
-        </View>
-
-        {activeTab === 'Student' && (
-          <View style={{ gap: 12 }}>
-            <View style={styles.subFilterRow}>
-              <TouchableOpacity 
-                onPress={() => showPicker("Select Year Level", years, selectedYear, setSelectedYear)}
-                style={[styles.dropdown, selectedYear !== 'All Years' && styles.dropdownActive]}
-              >
-                <View style={styles.dropdownLeft}>
-                  <Filter size={12} color={selectedYear !== 'All Years' ? '#3b82f6' : '#64748b'} />
-                  <Text style={[styles.dropdownText, selectedYear !== 'All Years' && styles.dropdownTextActive]}>{selectedYear}</Text>
-                </View>
-                <ChevronDown color={selectedYear !== 'All Years' ? '#3b82f6' : '#64748b'} size={14} />
+        <View style={styles.searchRow}>
+          <View style={[styles.searchBar, { flex: 1, marginBottom: 0 }, isSmallScreen && { paddingHorizontal: 12 }]}>
+            <Search color={palette.blue.ink} size={18} />
+            <TextInput 
+              accessibilityLabel="Search participants"
+              placeholder="Search name or email"
+              placeholderTextColor={palette.muted}
+              style={[styles.searchInput, isSmallScreen && { paddingVertical: 8, fontSize: 14 }]}
+              value={localSearchQuery}
+              onChangeText={setLocalSearchQuery}
+            />
+            {localSearchQuery.length > 0 && (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setLocalSearchQuery('')} style={styles.clearBtn}>
+                <X color={palette.muted} size={16} />
               </TouchableOpacity>
-              <TouchableOpacity 
-                onPress={() => showPicker("Select Section", sections, selectedSection, setSelectedSection)}
-                style={[styles.dropdown, selectedSection !== 'All Sections' && styles.dropdownActive]}
-              >
-                <View style={styles.dropdownLeft}>
-                  <Filter size={12} color={selectedSection !== 'All Sections' ? '#3b82f6' : '#64748b'} />
-                  <Text style={[styles.dropdownText, selectedSection !== 'All Sections' && styles.dropdownTextActive]}>{selectedSection}</Text>
-                </View>
-                <ChevronDown color={selectedSection !== 'All Sections' ? '#3b82f6' : '#64748b'} size={14} />
-              </TouchableOpacity>
-            </View>
-
-            {selectedYear === '4th Year' && (
-              <View style={{ gap: 12 }}>
-                <Animated.View entering={FadeInDown.duration(300)} style={styles.subFilterRow}>
-                  <TouchableOpacity 
-                    onPress={() => {
-                      showPicker("Select Role Type", ['All Types', 'Poster Presenter', 'Colloquium'], selectedStudentType, (val) => {
-                        setSelectedStudentType(val);
-                        setSelectedColloquiumType('All Roles'); // Reset nested filter
-                      });
-                    }}
-                    style={[styles.dropdown, selectedStudentType !== 'All Types' && styles.dropdownActive, { flex: 1 }]}
-                  >
-                    <View style={styles.dropdownLeft}>
-                      <GraduationCap size={14} color={selectedStudentType !== 'All Types' ? '#3b82f6' : '#64748b'} />
-                      <Text style={[styles.dropdownText, selectedStudentType !== 'All Types' && styles.dropdownTextActive]}>{selectedStudentType}</Text>
-                    </View>
-                    <ChevronDown color={selectedStudentType !== 'All Types' ? '#3b82f6' : '#64748b'} size={14} />
-                  </TouchableOpacity>
-                </Animated.View>
-
-                {selectedStudentType === 'Colloquium' && (
-                  <Animated.View entering={FadeInDown.duration(300)} style={styles.subFilterRow}>
-                    <TouchableOpacity 
-                      onPress={() => showPicker("Select Colloquium Role", ['All Roles', 'Colloquium Presenter', 'Colloquium Participant'], selectedColloquiumType, setSelectedColloquiumType)}
-                      style={[styles.dropdown, selectedColloquiumType !== 'All Roles' && styles.dropdownActive, { flex: 1 }]}
-                    >
-                      <View style={styles.dropdownLeft}>
-                        <Users size={14} color={selectedColloquiumType !== 'All Roles' ? '#8b5cf6' : '#64748b'} />
-                        <Text style={[styles.dropdownText, selectedColloquiumType !== 'All Roles' && styles.dropdownTextActive]}>{selectedColloquiumType}</Text>
-                      </View>
-                      <ChevronDown color={selectedColloquiumType !== 'All Roles' ? '#8b5cf6' : '#64748b'} size={14} />
-                    </TouchableOpacity>
-                  </Animated.View>
-                )}
-              </View>
             )}
           </View>
-        )}
-
-        {activeTab === 'Employee' && (
-          <View style={styles.subFilterRow}>
-            <TouchableOpacity 
-              onPress={() => showPicker("Select Department", departments, selectedDept, setSelectedDept)}
-              style={[styles.dropdown, selectedDept !== 'All Depts' && styles.dropdownActive]}
+          {(activeTab === 'Student' || activeTab === 'Employee') && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Open filters"
+              onPress={() => setIsFiltersSheetVisible(true)}
+              style={[styles.filterTriggerBtn, activeContextualFilterCount > 0 && styles.filterTriggerBtnActive]}
             >
-              <View style={styles.dropdownLeft}>
-                <Filter size={12} color={selectedDept !== 'All Depts' ? '#3b82f6' : '#64748b'} />
-                <Text style={[styles.dropdownText, selectedDept !== 'All Depts' && styles.dropdownTextActive]}>{selectedDept}</Text>
-              </View>
-              <ChevronDown color={selectedDept !== 'All Depts' ? '#3b82f6' : '#64748b'} size={14} />
+              <Filter size={16} color={activeContextualFilterCount > 0 ? palette.blue.ink : palette.secondary} />
+              <Text style={[styles.filterTriggerText, activeContextualFilterCount > 0 && { color: palette.blue.ink }]}>
+                {activeContextualFilterCount > 0 ? `Filters (${activeContextualFilterCount})` : 'Filters'}
+              </Text>
             </TouchableOpacity>
-          </View>
-        )}
+          )}
+        </View>
+
+        {/* Single Horizontal Status & Active-Filter Chip Strip */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipStrip}>
+          {(['All Statuses', 'Checked-in', 'Pre-Registered', 'Walk-in'] as const).map((status) => {
+            const active = selectedStatus === status;
+            return (
+              <TouchableOpacity
+                key={status}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setSelectedStatus(status)}
+                style={[styles.statusChip, active && styles.statusChipActive]}
+              >
+                <Text style={[styles.statusChipText, active && styles.statusChipTextActive]}>
+                  {status === 'All Statuses' ? 'All' : status}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          {activeTab === 'Student' && selectedYear !== 'All Years' && (
+            <TouchableOpacity onPress={() => setSelectedYear('All Years')} style={styles.activeFilterPill}>
+              <Text style={styles.activeFilterPillText}>{selectedYear}</Text>
+              <X size={13} color={palette.blue.ink} />
+            </TouchableOpacity>
+          )}
+          {activeTab === 'Student' && selectedSection !== 'All Sections' && (
+            <TouchableOpacity onPress={() => setSelectedSection('All Sections')} style={styles.activeFilterPill}>
+              <Text style={styles.activeFilterPillText}>{selectedSection}</Text>
+              <X size={13} color={palette.blue.ink} />
+            </TouchableOpacity>
+          )}
+          {activeTab === 'Student' && selectedYear === '4th Year' && selectedStudentType !== 'All Types' && (
+            <TouchableOpacity onPress={() => { setSelectedStudentType('All Types'); setSelectedColloquiumType('All Roles'); }} style={styles.activeFilterPill}>
+              <Text style={styles.activeFilterPillText}>{selectedStudentType}</Text>
+              <X size={13} color={palette.blue.ink} />
+            </TouchableOpacity>
+          )}
+          {activeTab === 'Employee' && selectedDept !== 'All Depts' && (
+            <TouchableOpacity onPress={() => setSelectedDept('All Depts')} style={styles.activeFilterPill}>
+              <Text style={styles.activeFilterPillText}>{selectedDept}</Text>
+              <X size={13} color={palette.blue.ink} />
+            </TouchableOpacity>
+          )}
+          {(selectedStatus !== 'All Statuses' || activeContextualFilterCount > 0 || searchQuery.length > 0) && (
+            <TouchableOpacity onPress={resetAllFilters} style={styles.resetChip}>
+              <Text style={styles.resetChipText}>Reset</Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
       </View>
 
-      {/* Table Header */}
-      <View style={[styles.tableHeader, isSmallScreen && { paddingHorizontal: 16 }]}>
-        <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1.5 : 2 }]}>NAME & ROLE</Text>
-        
-        {activeTab === 'All' && (
-          <>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 0.6 : 0.8 }]}>YR</Text>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1 : 1.2 }]}>SEC</Text>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1 : 1.2 }]}>INFO</Text>
-          </>
-        )}
-        
-        {activeTab === 'Student' && selectedStudentType !== 'Poster Presenter' && (
-          <>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 0.6 : 0.8 }]}>YEAR</Text>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1 : 1.2 }]}>SECTION</Text>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1 : 1.2 }]}>STUDENT ID</Text>
-          </>
-        )}
-        
-        {activeTab === 'Employee' && (
-          <Text style={[styles.columnHeader, { flex: 2 }]}>DEPARTMENT</Text>
-        )}
-        
-        {activeTab === 'Guest' && (
-          <Text style={[styles.columnHeader, { flex: 2 }]}>CATEGORY</Text>
-        )}
+      {/* Table Header (Wide viewports only) */}
+      {!isCompact && (
+        <View style={styles.tableHeader}>
+          <Text style={[styles.columnHeader, { flex: 2 }]}>NAME & ROLE</Text>
+          
+          {activeTab === 'All' && (
+            <>
+              <Text style={[styles.columnHeader, { flex: 0.8 }]}>YR</Text>
+              <Text style={[styles.columnHeader, { flex: 1.2 }]}>SEC</Text>
+              <Text style={[styles.columnHeader, { flex: 1.2 }]}>INFO</Text>
+            </>
+          )}
+          
+          {activeTab === 'Student' && selectedStudentType !== 'Poster Presenter' && (
+            <>
+              <Text style={[styles.columnHeader, { flex: 0.8 }]}>YEAR</Text>
+              <Text style={[styles.columnHeader, { flex: 1.2 }]}>SECTION</Text>
+              <Text style={[styles.columnHeader, { flex: 1.2 }]}>STUDENT ID</Text>
+            </>
+          )}
+          
+          {activeTab === 'Employee' && (
+            <Text style={[styles.columnHeader, { flex: 2 }]}>DEPARTMENT</Text>
+          )}
+          
+          {activeTab === 'Guest' && (
+            <Text style={[styles.columnHeader, { flex: 2 }]}>CATEGORY</Text>
+          )}
 
-        {activeTab === 'Student' && selectedStudentType === 'Poster Presenter' && (
-          <>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1 : 1.2 }]}>SECTION</Text>
-            <Text style={[styles.columnHeader, { flex: isSmallScreen ? 1 : 1.2 }]}>GROUP</Text>
-          </>
-        )}
+          {activeTab === 'Student' && selectedStudentType === 'Poster Presenter' && (
+            <>
+              <Text style={[styles.columnHeader, { flex: 1.2 }]}>SECTION</Text>
+              <Text style={[styles.columnHeader, { flex: 1.2 }]}>GROUP</Text>
+            </>
+          )}
 
-        <Text style={[styles.columnHeader, { flex: isSmallScreen ? 0.8 : 1, textAlign: 'right' }]}>STATUS</Text>
-      </View>
+          <Text style={[styles.columnHeader, { flex: 1, textAlign: 'right' }]}>STATUS</Text>
+        </View>
+      )}
 
       {/* Table List */}
       <View style={{ flex: 1 }}>
@@ -867,8 +905,7 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
             data={filteredAll}
             tabRole="All"
             selectedStudentType={selectedStudentType}
-            isSmallScreen={isSmallScreen}
-            onCheckIn={activeEvent?.lifecycle === 'archived' ? undefined : handleCheckIn}
+            isCompact={isCompact}
             refreshing={refreshing}
             onRefresh={onRefresh}
             isLoading={isLoading}
@@ -883,8 +920,7 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
               data={filteredStudent}
               tabRole="Student"
               selectedStudentType={selectedStudentType}
-              isSmallScreen={isSmallScreen}
-              onCheckIn={activeEvent?.lifecycle === 'archived' ? undefined : handleCheckIn}
+              isCompact={isCompact}
               refreshing={refreshing}
               onRefresh={onRefresh}
               isLoading={isLoading}
@@ -900,8 +936,7 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
               data={filteredEmployee}
               tabRole="Employee"
               selectedStudentType={selectedStudentType}
-              isSmallScreen={isSmallScreen}
-              onCheckIn={activeEvent?.lifecycle === 'archived' ? undefined : handleCheckIn}
+              isCompact={isCompact}
               refreshing={refreshing}
               onRefresh={onRefresh}
               isLoading={isLoading}
@@ -917,8 +952,7 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
               data={filteredGuest}
               tabRole="Guest"
               selectedStudentType={selectedStudentType}
-              isSmallScreen={isSmallScreen}
-              onCheckIn={activeEvent?.lifecycle === 'archived' ? undefined : handleCheckIn}
+              isCompact={isCompact}
               refreshing={refreshing}
               onRefresh={onRefresh}
               isLoading={isLoading}
@@ -929,18 +963,132 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
         )}
       </View>
 
-      {/* Simple Result Summary Footer */}
-      <View style={[styles.footer, { paddingBottom: insets.bottom + 16 }, isSmallScreen && { padding: 12 }]}>
-        <View style={styles.footerInfo}>
-          <Text style={[styles.footerCount, isSmallScreen && { fontSize: 16 }]}>{filteredLength}</Text>
-          <Text style={[styles.footerLabel, isSmallScreen && { fontSize: 9 }]}>Participants Listed</Text>
+      {/* Result Summary Footer */}
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) + 8 }, isSmallScreen && { paddingHorizontal: 16, paddingTop: 12 }]}>
+        <View style={styles.footerInfo} accessibilityLiveRegion="polite">
+          <Text style={styles.footerCount}>{filteredLength.toLocaleString()}</Text>
+          <Text style={styles.footerLabel}>Participants Listed</Text>
         </View>
         <View style={styles.footerStatus}>
           <Text style={styles.footerStatusText}>
-            {scannedCount} Scanned
+            {scannedCount.toLocaleString()} Checked-in · {turnoutRate}%
           </Text>
         </View>
       </View>
+
+      {/* Filters Bottom Sheet */}
+      <Modal
+        visible={isFiltersSheetVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsFiltersSheetVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContainer, { height: 'auto', maxHeight: '75%', paddingBottom: Math.max(insets.bottom, 20) + 12 }]}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>{activeTab} Filters</Text>
+                <Text style={styles.modalSubtitle}>Narrow down the participant list</Text>
+              </View>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close filters"
+                onPress={() => setIsFiltersSheetVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X color={palette.secondary} size={20} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingHorizontal: 24, gap: 12 }}>
+              {activeTab === 'Student' && (
+                <>
+                  <TouchableOpacity
+                    onPress={() => { setIsFiltersSheetVisible(false); showPicker("Select Year Level", years, selectedYear, setSelectedYear); }}
+                    style={[styles.dropdown, selectedYear !== 'All Years' && styles.dropdownActive, { flex: 0 }]}
+                  >
+                    <View style={styles.dropdownLeft}>
+                      <Filter size={14} color={selectedYear !== 'All Years' ? palette.blue.ink : palette.muted} />
+                      <Text style={[styles.dropdownText, selectedYear !== 'All Years' && styles.dropdownTextActive]}>{selectedYear}</Text>
+                    </View>
+                    <ChevronDown color={selectedYear !== 'All Years' ? palette.blue.ink : palette.muted} size={16} />
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => { setIsFiltersSheetVisible(false); showPicker("Select Section", sections, selectedSection, setSelectedSection); }}
+                    style={[styles.dropdown, selectedSection !== 'All Sections' && styles.dropdownActive, { flex: 0 }]}
+                  >
+                    <View style={styles.dropdownLeft}>
+                      <Filter size={14} color={selectedSection !== 'All Sections' ? palette.blue.ink : palette.muted} />
+                      <Text style={[styles.dropdownText, selectedSection !== 'All Sections' && styles.dropdownTextActive]}>{selectedSection}</Text>
+                    </View>
+                    <ChevronDown color={selectedSection !== 'All Sections' ? palette.blue.ink : palette.muted} size={16} />
+                  </TouchableOpacity>
+
+                  {selectedYear === '4th Year' && (
+                    <>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setIsFiltersSheetVisible(false);
+                          showPicker("Select Role Type", ['All Types', 'Poster Presenter', 'Colloquium'], selectedStudentType, (val) => {
+                            setSelectedStudentType(val);
+                            setSelectedColloquiumType('All Roles');
+                          });
+                        }}
+                        style={[styles.dropdown, selectedStudentType !== 'All Types' && styles.dropdownActive, { flex: 0 }]}
+                      >
+                        <View style={styles.dropdownLeft}>
+                          <GraduationCap size={15} color={selectedStudentType !== 'All Types' ? palette.blue.ink : palette.muted} />
+                          <Text style={[styles.dropdownText, selectedStudentType !== 'All Types' && styles.dropdownTextActive]}>{selectedStudentType}</Text>
+                        </View>
+                        <ChevronDown color={selectedStudentType !== 'All Types' ? palette.blue.ink : palette.muted} size={16} />
+                      </TouchableOpacity>
+
+                      {selectedStudentType === 'Colloquium' && (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setIsFiltersSheetVisible(false);
+                            showPicker("Select Colloquium Role", ['All Roles', 'Colloquium Presenter', 'Colloquium Participant'], selectedColloquiumType, setSelectedColloquiumType);
+                          }}
+                          style={[styles.dropdown, selectedColloquiumType !== 'All Roles' && styles.dropdownActive, { flex: 0 }]}
+                        >
+                          <View style={styles.dropdownLeft}>
+                            <Users size={15} color={selectedColloquiumType !== 'All Roles' ? palette.violet.ink : palette.muted} />
+                            <Text style={[styles.dropdownText, selectedColloquiumType !== 'All Roles' && styles.dropdownTextActive]}>{selectedColloquiumType}</Text>
+                          </View>
+                          <ChevronDown color={selectedColloquiumType !== 'All Roles' ? palette.violet.ink : palette.muted} size={16} />
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+
+              {activeTab === 'Employee' && (
+                <TouchableOpacity
+                  onPress={() => { setIsFiltersSheetVisible(false); showPicker("Select Department", departments, selectedDept, setSelectedDept); }}
+                  style={[styles.dropdown, selectedDept !== 'All Depts' && styles.dropdownActive, { flex: 0 }]}
+                >
+                  <View style={styles.dropdownLeft}>
+                    <Filter size={14} color={selectedDept !== 'All Depts' ? palette.blue.ink : palette.muted} />
+                    <Text style={[styles.dropdownText, selectedDept !== 'All Depts' && styles.dropdownTextActive]}>{selectedDept}</Text>
+                  </View>
+                  <ChevronDown color={selectedDept !== 'All Depts' ? palette.blue.ink : palette.muted} size={16} />
+                </TouchableOpacity>
+              )}
+
+              <View style={styles.sheetActions}>
+                <TouchableOpacity onPress={resetAllFilters} style={styles.sheetResetBtn}>
+                  <Text style={styles.sheetResetText}>Reset all</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setIsFiltersSheetVisible(false)} style={styles.sheetDoneBtn}>
+                  <Text style={styles.sheetDoneText}>Show {filteredLength.toLocaleString()} results</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
   
       {/* Selection Modal */}
       <Modal
@@ -1081,7 +1229,169 @@ const styles = StyleSheet.create({
   },
   filterSection: {
     paddingHorizontal: 24,
-    marginBottom: 16,
+    marginBottom: 10,
+    gap: 10,
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  clearBtn: {
+    minWidth: 36,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterTriggerBtn: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  filterTriggerBtnActive: {
+    backgroundColor: palette.blue.surface,
+    borderColor: palette.blue.edge,
+  },
+  filterTriggerText: {
+    color: palette.secondary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  chipStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  statusChip: {
+    minHeight: 38,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.edge,
+  },
+  statusChipActive: {
+    backgroundColor: palette.blue.surface,
+    borderColor: palette.blue.edge,
+  },
+  statusChipText: {
+    color: palette.muted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  statusChipTextActive: {
+    color: palette.blue.ink,
+    fontWeight: '700',
+  },
+  activeFilterPill: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: palette.blue.surface,
+    borderWidth: 1,
+    borderColor: palette.blue.edge,
+  },
+  activeFilterPillText: {
+    color: palette.blue.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  resetChip: {
+    minHeight: 38,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  resetChipText: {
+    color: palette.rose.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  compactRow: {
+    paddingVertical: 14,
+    gap: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.edge,
+  },
+  compactTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  badgeGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  walkInBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 7,
+    backgroundColor: palette.amber.surface,
+  },
+  walkInText: {
+    color: palette.amber.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  statusCheckedIn: {
+    backgroundColor: palette.emerald.surface,
+  },
+  statusPending: {
+    backgroundColor: palette.edge,
+  },
+  compactMeta: {
+    color: palette.muted,
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
+  },
+  sheetActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 8,
+  },
+  sheetResetBtn: {
+    minHeight: 48,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  sheetResetText: {
+    color: palette.secondary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  sheetDoneBtn: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 12,
+    backgroundColor: palette.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+  },
+  sheetDoneText: {
+    color: palette.text,
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   searchBar: {
     flexDirection: 'row',
@@ -1148,45 +1458,47 @@ const styles = StyleSheet.create({
     borderColor: '#1e293b',
   },
   columnHeader: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
-    color: '#64748b',
+    color: palette.muted,
     letterSpacing: 1,
   },
   listContent: {
-    paddingHorizontal: 24,
-    paddingTop: 8,
+    paddingHorizontal: 20,
+    paddingTop: 4,
+    paddingBottom: 16,
   },
   tableRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#0f172a',
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.edge,
   },
   column: {
     justifyContent: 'center',
   },
   nameText: {
-    color: 'white',
+    color: palette.text,
     fontSize: 15,
-    fontWeight: 'bold',
-    marginBottom: 4,
+    fontWeight: '700',
+    flexShrink: 1,
   },
   roleText: {
-    color: '#3b82f6',
-    fontSize: 11,
-    fontWeight: 'bold',
+    color: palette.blue.ink,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
   },
   detailsText: {
-    color: '#94a3b8',
+    color: palette.muted,
     fontSize: 13,
+    fontVariant: ['tabular-nums'],
   },
   statusBadge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 8,
-    marginBottom: 4,
   },
   skeletonTextLarge: {
     width: '70%',
@@ -1214,54 +1526,58 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   statusText: {
-    fontSize: 11,
-    fontWeight: 'bold',
+    fontSize: 12,
+    fontWeight: '700',
   },
   timeText: {
-    color: '#64748b',
-    fontSize: 11,
+    color: palette.muted,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
   },
   emptyState: {
     paddingTop: 60,
     alignItems: 'center',
   },
   emptyText: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 15,
   },
   footer: {
-    backgroundColor: '#0f172a',
-    padding: 20,
+    backgroundColor: palette.surface,
+    paddingHorizontal: 20,
+    paddingTop: 14,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     borderTopWidth: 1,
-    borderColor: '#1e293b',
+    borderColor: palette.edge,
   },
   footerInfo: {
     alignItems: 'flex-start',
   },
   footerCount: {
-    color: 'white',
+    color: palette.text,
     fontSize: 20,
-    fontWeight: 'bold',
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   footerLabel: {
-    color: '#64748b',
-    fontSize: 10,
+    color: palette.muted,
+    fontSize: 12,
     textTransform: 'uppercase',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
   footerStatus: {
-    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    backgroundColor: palette.emerald.surface,
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
+    paddingVertical: 7,
+    borderRadius: 10,
   },
   footerStatusText: {
-    color: '#10b981',
-    fontSize: 12,
-    fontWeight: 'bold',
+    color: palette.emerald.ink,
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   topExportRow: {
     flexDirection: 'row',
@@ -1271,7 +1587,7 @@ const styles = StyleSheet.create({
   },
   exportLabel: {
     color: '#475569',
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: 'bold',
     letterSpacing: 1,
   },
@@ -1289,7 +1605,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   miniExportText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
   },
   manualCheckBtn: {
@@ -1303,7 +1619,7 @@ const styles = StyleSheet.create({
   },
   manualCheckText: {
     color: '#3b82f6',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
   },
   quickAddBtn: {

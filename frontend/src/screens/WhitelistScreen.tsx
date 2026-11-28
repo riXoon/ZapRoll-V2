@@ -82,7 +82,7 @@ const MemoizedRow = React.memo(({ item, index, isSmallScreen, styles }: any) => 
         <Text style={[styles.nameText, isSmallScreen && { fontSize: 13 }]} numberOfLines={1}>
           {fullName}
         </Text>
-        <Text style={[styles.emailText, isSmallScreen && { fontSize: 11 }]} numberOfLines={1}>
+        <Text style={[styles.emailText, isSmallScreen && { fontSize: 12 }]} numberOfLines={1}>
           {email}
         </Text>
         {isSmallScreen && (
@@ -109,13 +109,13 @@ const MemoizedRow = React.memo(({ item, index, isSmallScreen, styles }: any) => 
       <View style={[styles.column, { flex: isSmallScreen ? 1.8 : 1.5 }]}>
         <View style={styles.timestampBox}>
           <Clock size={isSmallScreen ? 10 : 12} color={item.am_eval_submitted_at ? "#3b82f6" : "#475569"} />
-          <Text style={[styles.timestampText, isSmallScreen && { fontSize: 10 }, item.am_eval_submitted_at && styles.activeTimestamp]}>
+          <Text style={[styles.timestampText, isSmallScreen && { fontSize: 12 }, item.am_eval_submitted_at && styles.activeTimestamp]}>
             {formatDate(item.am_eval_submitted_at)}
           </Text>
         </View>
         <View style={[styles.timestampBox, { marginTop: 4 }]}>
           <Clock size={isSmallScreen ? 10 : 12} color={item.pm_eval_submitted_at ? "#8b5cf6" : "#475569"} />
-          <Text style={[styles.timestampText, isSmallScreen && { fontSize: 10 }, item.pm_eval_submitted_at && styles.activeTimestamp]}>
+          <Text style={[styles.timestampText, isSmallScreen && { fontSize: 12 }, item.pm_eval_submitted_at && styles.activeTimestamp]}>
             {formatDate(item.pm_eval_submitted_at)}
           </Text>
         </View>
@@ -368,7 +368,7 @@ const WhitelistScreen = ({ navigation, route }: any) => {
             ]}
           >
             <FileSpreadsheet color="#10b981" size={isSmallScreen ? 12 : 14} />
-            <Text style={[styles.exportTabText, isSmallScreen && { fontSize: 10 }, { color: '#10b981' }]}>Excel</Text>
+            <Text style={[styles.exportTabText, isSmallScreen && { fontSize: 12 }, { color: '#10b981' }]}>Excel</Text>
           </TouchableOpacity>
           <TouchableOpacity 
             onPress={() => handleExport('PDF')} 
@@ -380,7 +380,7 @@ const WhitelistScreen = ({ navigation, route }: any) => {
             ]}
           >
             <FileDown color="#818cf8" size={isSmallScreen ? 12 : 14} />
-            <Text style={[styles.exportTabText, isSmallScreen && { fontSize: 10 }, { color: '#818cf8' }]}>PDF</Text>
+            <Text style={[styles.exportTabText, isSmallScreen && { fontSize: 12 }, { color: '#818cf8' }]}>PDF</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -593,7 +593,7 @@ const styles = StyleSheet.create({
   },
   headerSubtitle: {
     fontSize: 13,
-    color: '#64748b',
+    color: '#94a3b8',
   },
   filterSection: {
     paddingHorizontal: 24,
@@ -655,9 +655,9 @@ const styles = StyleSheet.create({
     borderColor: '#1e293b',
   },
   columnHeader: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: 'bold',
-    color: '#64748b',
+    color: '#94a3b8',
     letterSpacing: 1,
   },
   listContent: {
@@ -681,7 +681,7 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   emailText: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 12,
   },
   detailsText: {
@@ -690,8 +690,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   subDetailsText: {
-    color: '#64748b',
-    fontSize: 11,
+    color: '#94a3b8',
+    fontSize: 12,
     marginTop: 2,
   },
   yearFilterScroll: {
@@ -721,7 +721,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   yearBtnText: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 12,
     fontWeight: 'bold',
   },
@@ -734,8 +734,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   timestampText: {
-    color: '#475569',
-    fontSize: 11,
+    color: '#94a3b8',
+    fontSize: 12,
   },
   activeTimestamp: {
     color: '#94a3b8',
@@ -755,7 +755,7 @@ const styles = StyleSheet.create({
   },
   mobileMetadataText: {
     color: '#94a3b8',
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: '600',
   },
   dotSeparator: {
@@ -772,7 +772,7 @@ const styles = StyleSheet.create({
     paddingTop: 100,
   },
   loaderText: {
-    color: '#64748b',
+    color: '#94a3b8',
     marginTop: 16,
     fontSize: 14,
   },
@@ -787,7 +787,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   emptySubtext: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 13,
     marginTop: 8,
     textAlign: 'center',

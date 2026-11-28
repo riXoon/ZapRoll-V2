@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const express = require('express');
+const { Workbook } = require('exceljs');
+const { workbookType, parseSummitWorkbook } = require('../src/models/summitWorkbook');
 
 const eventId = '49b030b7-fd5e-41bb-ac4c-36f982ab41ed';
 const roleId = '560a856b-233d-41af-975c-d43b656acd2b';
@@ -16,10 +18,39 @@ let submission;
 let server;
 let base;
 let collegeReport;
+let participantRecords;
 let sharedPreRegistration;
 let studentPreRegistrationOnly = false;
 let studentPreRegistrationColumnPresent = true;
+let hostedSummitAttendance = false;
+let summitNativeRegistrationOpen = false;
+let summitNativeStudentOnly = true;
 const scopedReads = [];
+
+async function makeSummitWorkbook(responses, uses1904 = false) {
+  const workbook = new Workbook();
+  workbook.properties.date1904 = uses1904;
+  const sheet = workbook.addWorksheet('Form Responses 1');
+  sheet.addRow([
+    'Timestamp', 'Email Address', 'Full name', 'EMAIL ADDRESS', 'Active contact number',
+    'Year and section', 'Student number', 'Participant category', 'Day 1 – Opening', 'Day 2 – Activities',
+    'Day 3 – Seminars', 'Do you have any preferred seminar concerns?',
+    'Do you have any special requirements?', 'How did you hear about the CCS Summit?',
+    'Acknowledgment of data privacy compliance',
+  ]);
+  const sample = [
+    new Date('2026-11-28T09:20:00.000Z'), 'sample@example.test', 'Sample Student', 'sample@example.test',
+    '09001234567', 'Class A', '000123', 'Computer Science Student',
+    'CCS Summit Opening Morning Session', 'CCS Summit Hackathon / Innovation Challenge', null, '', '', '',
+    'I have read and understood the data privacy notice and agree to the collection and processing of my personal information.',
+  ];
+  for (const edits of responses) {
+    const row = [...sample];
+    for (const [index, value] of Object.entries(edits)) row[index] = value;
+    sheet.addRow(row).getCell(1).numFmt = 'm/d/yyyy h:mm:ss';
+  }
+  return Buffer.from(await workbook.xlsx.writeBuffer());
+}
 
 before(async () => {
   process.env.ZAPROLL_FORMS_API_KEY = 'local-test-key';
@@ -34,19 +65,22 @@ before(async () => {
   const values = {
     events: () => [{ id: eventId, event_mode: 'scheduled', lifecycle, name: 'Sample', timezone: 'Asia/Manila',
       pre_reg_manual: true, pre_reg_open: manualOpen, student_pre_registration_only: studentPreRegistrationOnly },
-    { id: summitId, event_mode: 'scheduled', lifecycle, name: 'CCS Summit', timezone: 'Asia/Manila' }],
+    { id: summitId, event_mode: 'scheduled', lifecycle, name: 'CCS Summit', timezone: 'Asia/Manila',
+      pre_reg_manual: true, pre_reg_open: summitNativeRegistrationOpen, student_pre_registration_only: summitNativeStudentOnly }],
     event_roles: () => sharedPreRegistration ?? (collegeReport ? [{ ...role, name: 'Student' }] : [role]),
     event_schedule: () => {
       session.checkin_opens_at = new Date(Date.now() + (checkinOpen ? -3600000 : 3600000)).toISOString();
       session.ends_at = new Date(Date.now() + 7200000).toISOString();
       session.walkins_open_at = session.ends_at;
       session.attendance_open_override = attendanceOverride;
-      return [session];
+      return [hostedSummitAttendance
+        ? { ...session, event_id: summitId, attendance_template: { title: 'Session attendance', questions: [] } }
+        : session];
     },
     event_venues: () => [],
     admin_profiles: () => [{ id: 'admin' }],
     event_checkins: () => [{ id: 'receipt', checked_in_at: session.starts_at, participant: { full_name: 'Student', role_id: roleId } }],
-    event_participants: () => collegeReport ?? [],
+    event_participants: () => participantRecords ?? collegeReport ?? [],
     event_session_feedback: () => [],
   };
   require.cache[config] = { exports: {
@@ -56,6 +90,7 @@ before(async () => {
       let matchedRow = true;
       let rowId;
       let templateUpdate;
+      let participantCategory;
       const query = {
         select: (columns, options) => {
           countOnly = Boolean(options?.head);
@@ -71,8 +106,9 @@ before(async () => {
         eq: (column, value) => {
           if (column === 'event_id') scopedReads.push({ table, value });
           if (column === 'id') rowId = value;
-          if (['events', 'event_schedule', 'event_roles'].includes(table) &&
-            column === 'event_id' && value !== eventId) matchedRow = false;
+          if (table === 'event_participants' && column === 'metadata->>participant_category') participantCategory = value;
+          if (['events', 'event_schedule', 'event_roles'].includes(table) && column === 'event_id' &&
+            value !== (table === 'event_schedule' && hostedSummitAttendance ? summitId : eventId)) matchedRow = false;
           return query;
         },
         order: () => query, limit: () => query,
@@ -84,13 +120,29 @@ before(async () => {
           if (row && templateUpdate) Object.assign(row, templateUpdate);
           return Promise.resolve({ data: row });
         },
-        then: callback => Promise.resolve(selectError ? { error: selectError }
-          : countOnly ? { count: 1 } : { data: values[table]() }).then(callback),
+        then: callback => {
+          const rows = values[table]().filter(row =>
+            participantCategory === undefined || row.participant_category === participantCategory);
+          return Promise.resolve(selectError ? { error: selectError }
+            : countOnly ? { count: participantCategory === undefined ? 1 : rows.length } : { data: rows }).then(callback);
+        },
       };
       return query;
     },
     rpc(name, payload) {
       submission = { name, payload };
+      if (name === 'ccs_summit_session_choices') {
+        return Promise.resolve({ data: [{ session_id: sessionId, day_number: 1, sort_order: 1, label: 'Opening Morning' }] });
+      }
+      if (name === 'submit_summit_custom_registration') {
+        return Promise.resolve({ data: { registration_id: 'registration', created: true } });
+      }
+      if (name === 'import_summit_google_forms') {
+        return Promise.resolve({ data: {
+          previewToken: 'a'.repeat(32), applied: payload.p_preview_token ? payload.p_rows.length : 0,
+          rows: payload.p_rows.map(row => ({ rowNumber: row.rowNumber, status: 'ready', notes: [], sessions: [] })),
+        } });
+      }
       if (name === 'submit_central_student_attendance') {
         return Promise.resolve({ data: {
           created: true, session_title: 'Quiz Bee <Final>', venue_name: 'Gymnasium',
@@ -126,6 +178,153 @@ after(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
 });
 
+test('Summit workbook keeps identifier strings and marks spreadsheet exceptions', async () => {
+  const workbook = await makeSummitWorkbook([
+    {}, {},
+    { 1: 'different@example.test' },
+    { 1: 'faculty@example.test', 3: '', 6: 'N/A', 7: 'Community guest' },
+    { 1: 'numeric@example.test', 3: '', 6: 123 },
+    { 1: 'declined@example.test', 3: '', 6: '000332', 14: 'I do not agree to the collection' },
+  ], true);
+  const parsed = await parseSummitWorkbook(workbook);
+  assert.equal(parsed.records[0].submittedLocal, '2026-11-28T09:20:00.000');
+  assert.equal(parsed.records[0].metadata.student_number, '000123');
+  assert.equal(parsed.records[0].metadata.contact_number, '09001234567');
+  assert.equal(parsed.records[0].metadata.day_3_session_preference, '');
+  assert.equal(parsed.records[1].role, 'Other');
+  assert.equal(parsed.records[1].metadata.participant_category_other, 'Community guest');
+  assert.equal(parsed.records[1].metadata.student_number, undefined);
+  assert.deepEqual(parsed.rows.map(row => row.notes), [
+    [], ['duplicate_workbook_row'], ['email_mismatch'], [], ['invalid_student_number'], ['privacy_declined'],
+  ]);
+  const conflicting = await parseSummitWorkbook(await makeSummitWorkbook([
+    {}, { 8: 'CCS Summit Opening Afternoon Session' },
+  ]));
+  assert.deepEqual(conflicting.records, []);
+  assert(conflicting.rows.every(row => row.notes.includes('conflicting_workbook_rows')));
+});
+
+test('Summit import exposes the Google Form and latest successful import to organizers', async () => {
+  const workspacePath = `${base}/${summitId}`;
+  const headers = { Authorization: 'Bearer admin' };
+  const response = await fetch(workspacePath, { headers });
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.match(data.google_forms_registration_url, /^https:\/\/docs\.google\.com\/forms\//);
+  const path = `${workspacePath}/registration-import`;
+  assert.equal((await fetch(path)).status, 401);
+  const empty = await (await fetch(path, { headers })).json();
+  assert.equal(empty.data.lastImportedAt, null);
+  participantRecords = [{ imported_at: '2026-11-28T08:00:00.000Z' }];
+  try {
+    const latest = await (await fetch(path, { headers })).json();
+    assert.equal(latest.data.lastImportedAt, participantRecords[0].imported_at);
+  } finally {
+    participantRecords = undefined;
+  }
+});
+
+test('Summit Excel apply requires an authenticated preview of the same workbook and time zone', async () => {
+  const workbook = await makeSummitWorkbook([{}]);
+  const url = mode => `${base}/${summitId}/registration-import/${mode}?timeZone=Asia%2FManila`;
+  const headers = { Authorization: 'Bearer admin', 'Content-Type': workbookType };
+  const post = (mode, extra = {}, body = workbook) => fetch(url(mode), { method: 'POST', headers: { ...headers, ...extra }, body });
+  assert.equal((await fetch(url('preview'), { method: 'POST', headers: { 'Content-Type': workbookType }, body: workbook })).status, 401);
+  assert.equal((await post('apply')).status, 400);
+  const response = await post('preview');
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.equal(data.totals.ready, 1);
+  assert.equal(data.rows[0].email, undefined);
+  assert.equal(submission.payload.p_timezone, 'Asia/Manila');
+  const approval = { 'X-ZapRoll-Import-Preview': data.previewToken };
+  assert.equal((await post('apply', approval, await makeSummitWorkbook([{ 2: 'Edited Name' }]))).status, 409);
+  const applied = await post('apply', approval);
+  assert.equal(applied.status, 200);
+  assert.equal((await applied.json()).data.applied, 1);
+  assert.equal(submission.payload.p_preview_token, 'a'.repeat(32));
+});
+
+test('Summit participant records and exports preserve Google Form categories', async () => {
+  const path = `${base}/${summitId}/participants`;
+  const headers = { Authorization: 'Bearer admin' };
+  participantRecords = [
+    { id: 'student', role_id: roleId, full_name: 'Sample Student', source: 'pre-reg',
+      participant_category: 'Computer Science Student' },
+    { id: 'other', role_id: alumniRoleId, full_name: 'Sample Guest', source: 'pre-reg',
+      participant_category: 'Other', participant_category_other: 'Community partner' },
+  ];
+  try {
+    assert.equal((await fetch(path)).status, 401);
+    const all = await (await fetch(path, { headers })).json();
+    assert.deepEqual(all.data.categoryCounts, {
+      'Information Technology Student': 0,
+      'Information Systems Student': 0,
+      'Computer Science Student': 1,
+      'CCS Faculty Member': 0,
+      Alumni: 0,
+      Other: 1,
+    });
+    const response = await fetch(`${path}?category=Other`, { headers });
+    assert.equal(response.status, 200);
+    const { data } = await response.json();
+    assert.deepEqual(data.people.map(person => person.id), ['other']);
+    assert.equal(data.categories.length, 6);
+    assert.equal((await fetch(`${path}?category=Unknown`, { headers })).status, 400);
+    const report = await fetch(`${base}/${summitId}/report/participants`, { headers });
+    assert.equal(report.status, 200);
+    const csv = await report.text();
+    assert.match(csv, /"Participant category","Other category response"/);
+    assert.match(csv, /"Computer Science Student"/);
+    assert.match(csv, /"Other","Community partner"/);
+  } finally {
+    participantRecords = undefined;
+  }
+});
+
+test('Summit hosted attendance uses the scanned session and a roster check for both identity paths', async () => {
+  hostedSummitAttendance = true;
+  checkinOpen = true;
+  try {
+    const form = await fetch(`${base}/forms/${sessionId}?type=attendance`);
+    assert.equal(form.status, 200);
+    const { data } = await form.json();
+    assert.equal(data.eventId, summitId);
+    assert.equal(data.sessionId, sessionId);
+    assert.equal(data.registrationRequired, true);
+    assert.equal(data.walkinsOpenAt, undefined);
+    const submit = body => fetch(`${base}/${summitId}/submissions/attendance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ZapRoll-Forms-Key': 'local-test-key' },
+      body: JSON.stringify({ session_id: sessionId, ...body }),
+    });
+    assert.equal((await submit({ student_number: '26-0042' })).status, 201);
+    assert.deepEqual(submission, { name: 'submit_summit_session_attendance',
+      payload: { p_event: summitId, p_session: sessionId, p_data: { student_number: '26-0042' } } });
+    assert.equal((await submit({ email: 'faculty@example.test', role_id: alumniRoleId, full_name: 'Ignored' })).status, 201);
+    assert.deepEqual(submission, { name: 'submit_summit_session_attendance',
+      payload: { p_event: summitId, p_session: sessionId, p_data: { email: 'faculty@example.test', answers: undefined } } });
+  } finally {
+    hostedSummitAttendance = false;
+    checkinOpen = false;
+  }
+});
+
+test('staff check-in requires an admin and forwards only the identity and exact session', async () => {
+  const path = `${base}/${summitId}/sessions/${sessionId}/staff-checkin`;
+  const post = (body, headers = {}) => fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const headers = { Authorization: 'Bearer admin' };
+  assert.equal((await post({ email: 'faculty@example.test' }, { 'X-ZapRoll-Forms-Key': 'local-test-key' })).status, 401);
+  assert.equal((await post({ email: 'faculty@example.test', student_number: '26-0042' }, headers)).status, 400);
+  assert.equal((await post({ email: ' faculty@example.test ', role_id: alumniRoleId }, headers)).status, 201);
+  assert.deepEqual(submission, { name: 'submit_summit_session_attendance',
+    payload: { p_event: summitId, p_session: sessionId, p_data: { email: 'faculty@example.test' } } });
+  assert.equal((await post({ student_number: '26-0042' }, headers)).status, 201);
+  assert.deepEqual(submission.payload.p_data, { student_number: '26-0042' });
+});
+
 test('central attendance serves a one-field page and returns the selected session and venue', async () => {
   const path = `/${summitId}/student-checkin`;
   const response = await fetch(base + path);
@@ -149,11 +348,47 @@ test('central attendance serves a one-field page and returns the selected sessio
   assert.match(receipt, /Gymnasium/);
   assert.doesNotMatch(receipt, /00-42/);
 
-  const legacy = await fetch(`${base}/${summitId}/submissions/attendance`, {
-    method: 'POST', headers: { 'X-ZapRoll-Forms-Key': 'local-test-key' },
-  });
-  assert.equal(legacy.status, 410);
+  const workspace = await fetch(`${base}/${summitId}`, { headers: { Authorization: 'Bearer test' } });
+  assert.equal(workspace.status, 200);
+  assert.equal((await workspace.json()).data.central_attendance_path, undefined);
   assert.equal((await fetch(`${base}/${eventId}/student-checkin`)).status, 404);
+});
+
+test('Summit custom registration exposes categories and submits them without an Excel import', async () => {
+  summitNativeRegistrationOpen = true;
+  summitNativeStudentOnly = false;
+  sharedPreRegistration = ['Student', 'CCS Faculty Member', 'Alumni', 'Other'].map((name, index) => ({
+    id: [roleId, sessionId, alumniRoleId, 'aa1a30ca-d48e-4893-89fb-96296aba5898'][index], name, event_id: summitId,
+    registration_url: `https://forms.example.test/forms/${summitId}?type=pre-registration`,
+    registration_template: { title: 'Questions', questions: [{ id: 'main', questions: [
+      { id: 'participant_category' }, { id: 'day_1_session_preference' }, { id: 'custom_question' },
+    ] }] },
+  }));
+  try {
+    const config = await (await fetch(`${base}/${summitId}/config?form=pre-registration`)).json();
+    assert.equal(config.data.participantCategories.length, 6);
+    assert.equal(config.data.participantCategories[0].roleId, roleId);
+    assert.equal(config.data.sessionChoices[0].id, sessionId);
+    const template = await (await fetch(`${base}/forms/${alumniRoleId}?type=pre-registration`)).json();
+    assert.deepEqual(template.data.pages[0].questions.map(question => question.id), ['custom_question']);
+    const post = metadata => fetch(`${base}/${summitId}/submissions/pre-registration`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ZapRoll-Forms-Key': 'local-test-key' },
+      body: JSON.stringify({ email: 'faculty@example.test', full_name: 'Test Participant', metadata }),
+    });
+    assert.equal((await post({})).status, 400);
+    assert.equal((await post({ participant_category: 'Other' })).status, 400);
+    assert.equal((await post({ participant_category: 'Computer Science Student', student_number: '000123', custom_question: 'Answer' })).status, 201);
+    assert.equal(submission.name, 'submit_summit_custom_registration');
+    assert.deepEqual(submission.payload.p_data.metadata, {
+      participant_category: 'Computer Science Student', student_number: '000123', student_program: 'Computer Science', custom_question: 'Answer',
+    });
+    assert.equal((await post({ participant_category: 'Alumni', student_number: 'N/A' })).status, 201);
+    assert.deepEqual(submission.payload.p_data.metadata, { participant_category: 'Alumni' });
+  } finally {
+    summitNativeRegistrationOpen = false;
+    summitNativeStudentOnly = true;
+    sharedPreRegistration = undefined;
+  }
 });
 
 test('public config hides drafts and closes archived links', async () => {

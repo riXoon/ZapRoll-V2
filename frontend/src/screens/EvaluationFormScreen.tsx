@@ -82,6 +82,7 @@ function initialPages(formTitle: string): Page[] {
 const EvaluationFormScreen = ({ navigation, route }: any) => {
   const { eventId, eventName, sessionId, sessionTitle, formType, sessionType = 'am-eval' } = route.params || {};
   const registrationRoles: { id: string; name: string }[] = route.params?.registrationRoles ?? [];
+  const registrationCategories: string[] = route.params?.registrationCategories ?? [];
   const [roleId, setRoleId] = useState(registrationRoles[0]?.id ?? route.params?.roleId);
   const registration = formType === 'pre-registration' || Boolean(roleId);
   const attendance = formType === 'attendance';
@@ -404,26 +405,16 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
           onPress={() => setShowJsonModal(true)} style={eventLayout.iconButton}>
           <ClipboardCheck color={palette.blue.ink} size={18} />
         </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel={registration ? 'Save category questions' : 'Save form'} accessibilityState={{ disabled: isSaving, busy: isSaving }}
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Save form" accessibilityState={{ disabled: isSaving, busy: isSaving }}
           onPress={handleSave} disabled={isSaving} style={styles.saveBtn}>
           {isSaving ? <ActivityIndicator color={palette.text} size={18} /> : <Text style={styles.saveBtnText}>Save</Text>}
         </TouchableOpacity>
       </View>
 
-      {!!targetName && <Text style={[eventLayout.frame, eventLayout.body, styles.target]}>{targetName}</Text>}
+      {!!targetName && !registration && <Text style={[eventLayout.frame, eventLayout.body, styles.target]}>{targetName}</Text>}
 
-      {registrationRoles.length > 1 && <View style={styles.pageTabsContainer}>
-        <Text style={[eventLayout.frame, eventLayout.body]}>Questions by participant category</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pageTabs}>
-          {registrationRoles.map(role => {
-            const selected = role.id === roleId;
-            return <TouchableOpacity key={role.id} accessibilityRole="tab" accessibilityState={{ selected }}
-              disabled={isSaving} onPress={() => selectRegistrationRole(role.id)}
-              style={[styles.pageTab, selected && styles.activePageTab]}>
-              <Text style={[styles.pageTabText, selected && styles.activePageTabText]}>{role.name}</Text>
-            </TouchableOpacity>;
-          })}
-        </ScrollView>
+      {registration && <View style={[eventLayout.frame, { paddingBottom: 8 }]}>
+        <Text style={eventLayout.body}>Applies to all participant categories for this event.</Text>
       </View>}
 
       {/* JSON Structure Modal */}
@@ -487,6 +478,12 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
       </View>
 
       <ScrollView contentContainerStyle={[eventLayout.frame, styles.content]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        {!!registrationCategories.length && <View style={[eventLayout.panel, styles.categoryInfo]}>
+          <Text accessibilityRole="header" style={eventLayout.sectionTitle}>Participant category</Text>
+          <Text style={eventLayout.body}>Required. This choice determines which custom questions participants see.</Text>
+          <Text style={eventLayout.body}>{registrationCategories.join(' · ')}</Text>
+          {!route.params?.categoriesEnabled && <Text style={eventLayout.body}>Enable all participant categories in Pre-Reg to publish this question.</Text>}
+        </View>}
         {/* Page Info Editor */}
         <View style={styles.pageInfoCard}>
           <TextInput
@@ -780,6 +777,7 @@ const styles = StyleSheet.create({
   },
   heading: { flex: 1 },
   target: { marginBottom: 8 },
+  categoryInfo: { gap: 6, padding: 14, marginBottom: 12 },
   saveBtn: {
     minWidth: 56,
     minHeight: 48,

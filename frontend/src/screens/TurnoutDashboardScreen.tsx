@@ -21,6 +21,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { API_URL } from '../config/api';
+import { eventPalette as palette } from '../components/eventPalette';
+import { eventLayout } from '../components/eventLayout';
 import Animated, { FadeInDown, Layout, withRepeat, withTiming, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
 const SkeletonItem = ({ width, height, borderRadius = 8, style }: any) => {
@@ -47,24 +49,33 @@ const SkeletonItem = ({ width, height, borderRadius = 8, style }: any) => {
   );
 };
 
-export default function TurnoutDashboardScreen({ navigation }: any) {
+export default function TurnoutDashboardScreen({ navigation, route }: any) {
+  const requestedEventId = route?.params?.eventId;
   const insets = useSafeAreaInsets();
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [eventData, setEventData] = useState<any>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   
   const fetchDashboardData = async () => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
 
-      const response = await fetch(`${API_URL}/api/events`, {
+      const endpoint = requestedEventId
+        ? `${API_URL}/api/events/${encodeURIComponent(requestedEventId)}`
+        : `${API_URL}/api/events`;
+      const response = await fetch(endpoint, {
         headers: { 'Authorization': `Bearer ${session.access_token}` }
       });
       
       const result = await response.json();
-      if (result.status === 'success' && result.data.length > 0) {
-        setEventData(result.data[0]);
+      if (result.status === 'success') {
+        const nextEvent = requestedEventId ? result.data : result.data?.[0];
+        if (nextEvent) {
+          setEventData(nextEvent);
+          setUpdatedAt(new Date());
+        }
       }
     } catch (error) {
       console.error('Error fetching dashboard data:', error);
@@ -90,7 +101,7 @@ export default function TurnoutDashboardScreen({ navigation }: any) {
     return () => {
       supabase.removeChannel(subscription);
     };
-  }, []);
+  }, [requestedEventId]);
 
   const stats = eventData?.stats || { 
     total_registrations: 0, 
@@ -108,12 +119,19 @@ export default function TurnoutDashboardScreen({ navigation }: any) {
     <View style={[styles.container, { paddingTop: insets.top }]}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
-          <ArrowLeft color="white" size={24} />
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Back" onPress={() => navigation.goBack()} style={[eventLayout.iconButton, styles.backButton]}>
+          <ArrowLeft color="white" size={20} />
         </TouchableOpacity>
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle}>Live Turnout</Text>
-          <Text style={styles.headerSubtitle}>{eventData?.name || 'Event Analytics'}</Text>
+          <Text style={styles.headerSubtitle} numberOfLines={1}>
+            {eventData?.name || 'Event Analytics'}
+            {updatedAt ? ` · Updated ${updatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}
+          </Text>
+        </View>
+        <View style={styles.livePill}>
+          <View style={styles.liveDot} />
+          <Text style={styles.liveText}>Live</Text>
         </View>
       </View>
 
@@ -308,7 +326,7 @@ export default function TurnoutDashboardScreen({ navigation }: any) {
                   <Text style={styles.roleRatio}>
                     {role.attended_count} <Text style={{ color: '#64748b', fontSize: 12, fontWeight: 'normal' }}>present</Text>
                   </Text>
-                  <Text style={{ color: '#64748b', fontSize: 10, marginTop: 2 }}>
+                  <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>
                     of {role.used_capacity} registered
                   </Text>
                 </View>
@@ -367,23 +385,46 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 20,
-    paddingVertical: 15,
+    paddingVertical: 14,
+    gap: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#1e293b',
+    borderBottomColor: palette.edge,
   },
   backButton: {
-    marginRight: 15,
-    padding: 5,
+    marginRight: 0,
+  },
+  livePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: palette.emerald.surface,
+    borderWidth: 1,
+    borderColor: palette.emerald.edge,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: palette.emerald.ink,
+  },
+  liveText: {
+    color: palette.emerald.ink,
+    fontSize: 12,
+    fontWeight: '700',
   },
   headerTitle: {
     fontSize: 20,
     fontWeight: 'bold',
-    color: 'white',
+    color: palette.text,
   },
   headerSubtitle: {
-    fontSize: 12,
-    color: '#64748b',
+    fontSize: 13,
+    color: palette.muted,
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   scrollView: {
     flex: 1,
@@ -425,18 +466,19 @@ const styles = StyleSheet.create({
   turnoutLargePercent: {
     fontSize: 32,
     fontWeight: 'bold',
-    color: 'white',
+    color: palette.text,
+    fontVariant: ['tabular-nums'],
   },
   turnoutSubtext: {
     fontSize: 12,
-    color: '#64748b',
+    color: palette.muted,
   },
   statsGrid: {
     flexDirection: 'row',
     width: '100%',
     paddingTop: 20,
     borderTopWidth: 1,
-    borderTopColor: '#1e293b',
+    borderTopColor: palette.edge,
   },
   statBox: {
     flex: 1,
@@ -445,12 +487,13 @@ const styles = StyleSheet.create({
   statValue: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: 'white',
+    color: palette.text,
     marginTop: 8,
+    fontVariant: ['tabular-nums'],
   },
   statLabel: {
-    fontSize: 10,
-    color: '#64748b',
+    fontSize: 12,
+    color: palette.muted,
     marginTop: 4,
     fontWeight: '600',
   },
@@ -491,9 +534,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   roleRatio: {
-    color: 'white',
+    color: palette.text,
     fontSize: 14,
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   progressContainer: {
     flexDirection: 'row',
@@ -503,7 +547,7 @@ const styles = StyleSheet.create({
   progressBarBg: {
     flex: 1,
     height: 8,
-    backgroundColor: '#1e293b',
+    backgroundColor: palette.edge,
     borderRadius: 4,
     overflow: 'hidden',
   },
@@ -513,17 +557,18 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   progressPercent: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
-    width: 35,
+    width: 38,
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   activityCard: {
-    backgroundColor: '#0f172a',
+    backgroundColor: palette.surface,
     borderRadius: 16,
     padding: 8,
     borderWidth: 1,
-    borderColor: '#1e293b',
+    borderColor: palette.edge,
   },
   activityItem: {
     flexDirection: 'row',
@@ -533,13 +578,14 @@ const styles = StyleSheet.create({
   },
   activityText: {
     flex: 1,
-    color: '#94a3b8',
+    color: palette.secondary,
     fontSize: 14,
   },
   activityCount: {
-    color: 'white',
+    color: palette.text,
     fontSize: 16,
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   compositionCard: {
     backgroundColor: '#0f172a',
@@ -589,7 +635,7 @@ const styles = StyleSheet.create({
     borderColor: '#1e293b',
   },
   roleStatTitle: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
     fontWeight: 'bold',
     marginBottom: 12,
@@ -603,13 +649,14 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   roleStatValue: {
-    color: 'white',
+    color: palette.text,
     fontSize: 20,
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   roleStatLabel: {
-    color: '#64748b',
-    fontSize: 10,
+    color: palette.muted,
+    fontSize: 12,
     marginTop: 2,
     fontWeight: '600',
   },

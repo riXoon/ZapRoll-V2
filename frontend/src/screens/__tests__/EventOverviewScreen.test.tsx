@@ -67,19 +67,23 @@ test.each([
   expect(navigate).toHaveBeenCalledWith(...destination);
 });
 
-test('attendance filters change the session list while keeping event totals visible', async () => {
+test('attendance filters change the session list across Analytics views', async () => {
   jest.mocked(workspaceRequest).mockResolvedValue(dashboard);
-  render(<EventOverviewScreen event={event} navigation={{} as never} mode="analytics" />);
-  expect(await screen.findByText('Lab workshop')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Attendance exports' })).toHaveStyle({
-    flexDirection: 'row', alignItems: 'center',
-  });
+  render(<EventOverviewScreen event={event} navigation={{ navigate: jest.fn() } as never} mode="analytics" />);
+  expect(await screen.findByText('Total registrations')).toBeTruthy();
+
+  fireEvent.press(screen.getByRole('tab', { name: 'Sessions' }));
+  expect(screen.getByText('Lab workshop')).toBeTruthy();
   fireEvent.press(screen.getByRole('tab', { name: 'Auditorium' }));
   expect(screen.queryByText('Lab workshop')).toBeNull();
   expect(screen.getByText('Opening session')).toBeTruthy();
-  expect(screen.getByText('Total registrations')).toBeTruthy();
   fireEvent.press(screen.getByRole('tab', { name: 'All venues' }));
   expect(screen.getByText('Lab workshop')).toBeTruthy();
+
+  fireEvent.press(screen.getByRole('tab', { name: 'Reports' }));
+  expect(screen.getByRole('button', { name: 'Attendance exports' })).toHaveStyle({
+    flexDirection: 'row', alignItems: 'center',
+  });
 });
 
 test('a failed dashboard load shows an inline retry and recovers', async () => {
@@ -107,4 +111,37 @@ test('Home previews three sessions in time order and opens the full check-in sch
   expect(screen.queryByText('Session 4')).toBeNull();
   fireEvent.press(showSchedule);
   expect(navigate).toHaveBeenCalledWith('Config', { section: 'event-day', showParticipants: false });
+});
+
+test('Analytics hub opens dedicated sub-screens and filters/sorts sessions cleanly', async () => {
+  const richDashboard: ScheduledDashboard = {
+    ...dashboard,
+    preRegistered: 12,
+    participants: 15,
+    attendance: 28,
+    sessions: [
+      { id: 'low', title: 'Early briefing', venue: 'Lab', startsAt: '2026-12-02T01:00:00Z', capacity: 40, count: 4 },
+      { id: 'full', title: 'Keynote hall', venue: 'Auditorium', startsAt: '2026-12-02T02:00:00Z', capacity: 20, count: 20 },
+    ],
+  };
+  const navigate = jest.fn();
+  jest.mocked(workspaceRequest).mockResolvedValue(richDashboard);
+  render(<EventOverviewScreen event={event} navigation={{ navigate } as never} mode="analytics" />);
+
+  expect(await screen.findByText('Explore reports')).toBeTruthy();
+  expect(screen.getByText('1 full')).toBeTruthy();
+
+  fireEvent.press(screen.getByRole('button', { name: /Session attendance/ }));
+  expect(navigate).toHaveBeenCalledWith('ScheduledAnalyticsDetail', { event, section: 'sessions' });
+
+  fireEvent.press(screen.getByRole('button', { name: '1 full' }));
+  expect(screen.getByText('Keynote hall')).toBeTruthy();
+  expect(screen.queryByText('Early briefing')).toBeNull();
+
+  fireEvent.press(screen.getByRole('button', { name: 'Reset filters' }));
+  expect(screen.getByText('Early briefing')).toBeTruthy();
+
+  fireEvent.press(screen.getByRole('button', { name: 'Most crowded' }));
+  expect(screen.getAllByText(/Keynote hall|Early briefing/).map(node => node.props.children))
+    .toEqual(['Keynote hall', 'Early briefing']);
 });

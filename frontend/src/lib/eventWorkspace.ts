@@ -1,17 +1,36 @@
 import { API_URL } from '../config/api';
 import { supabase } from './supabase';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
+import { fetch as expoFetch } from 'expo/fetch';
 
 let refreshInFlight: ReturnType<typeof supabase.auth.refreshSession> | undefined;
 
-export async function workspaceRequest<T>(path = '', body?: object): Promise<T> {
+const WORKSPACE_CACHE_TTL = 5 * 60 * 1000;
+const workspaceCache = new Map<string, { data: unknown; timestamp: number }>();
+
+export function getCachedWorkspace<T>(path = ''): T | undefined {
+  const entry = workspaceCache.get(path);
+  if (!entry) return undefined;
+  if (Date.now() - entry.timestamp > WORKSPACE_CACHE_TTL) {
+    workspaceCache.delete(path);
+    return undefined;
+  }
+  return entry.data as T;
+}
+
+export function clearWorkspaceCache() {
+  workspaceCache.clear();
+}
+
+async function workspaceFetch<T>(
+  path: string, request: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }, fetcher = fetch,
+): Promise<T> {
   const { data: { session }, error } = await supabase.auth.getSession();
   if (isAuthRetryableFetchError(error)) throw new Error('Could not reach the sign-in service. Try again in a moment.');
   if (!session) throw new Error('Sign in to manage events.');
-  const send = (token: string) => fetch(`${API_URL}/api/event-workspace${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${token}`, ...(body && { 'Content-Type': 'application/json' }) },
-    body: body && JSON.stringify(body),
+  const send = (token: string) => fetcher(`${API_URL}/api/event-workspace${path}`, {
+    ...request,
+    headers: { ...request.headers, Authorization: `Bearer ${token}` },
   });
   let response = await send(session.access_token);
   if (response.status === 401) {
@@ -35,6 +54,30 @@ export async function workspaceRequest<T>(path = '', body?: object): Promise<T> 
   const result = await response.json().catch(() => null);
   if (!response.ok) throw new Error(result?.message || 'The event service is unavailable.');
   return result.data;
+}
+
+export async function workspaceRequest<T>(path = '', body?: object): Promise<T> {
+  const result = await workspaceFetch<T>(path, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body && JSON.stringify(body),
+  });
+  if (body) {
+    workspaceCache.clear();
+  } else if (typeof result !== 'string') {
+    workspaceCache.set(path, { data: result, timestamp: Date.now() });
+  }
+  return result;
+}
+
+export const summitWorkbookMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+export async function workspaceWorkbookRequest<T>(path: string, body: ArrayBuffer, headers?: Record<string, string>): Promise<T> {
+  const result = await workspaceFetch<T>(path, {
+    method: 'POST', body, headers: { 'Content-Type': summitWorkbookMime, ...headers },
+  }, expoFetch);
+  workspaceCache.clear();
+  return result;
 }
 
 // A request identifier deduplicates a retry. It is unrelated to authentication.

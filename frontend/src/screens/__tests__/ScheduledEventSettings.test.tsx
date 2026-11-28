@@ -8,7 +8,7 @@ jest.mock('@react-navigation/native', () => ({
   useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
 }));
 jest.mock('../../lib/eventWorkspace', () => ({
-  workspaceRequest: jest.fn(), newEventRequestId: () => 'role-id',
+  workspaceRequest: jest.fn(), getCachedWorkspace: () => undefined, newEventRequestId: () => 'role-id',
   calendarDay: (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map(value => String(value).padStart(2, '0')).join('-'),
 }));
@@ -73,6 +73,43 @@ test('pre-registration shows one QR when the event has a shared form link', asyn
   }));
 });
 
+test('Summit Pre-Reg offers Google Forms import and the custom ZapRoll form independently', async () => {
+  const event = {
+    id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null,
+    student_pre_registration_only: true,
+  } as const;
+  const googleForm = 'https://docs.google.com/forms/example';
+  const categories = ['Information Technology Student', 'Information Systems Student', 'Computer Science Student', 'CCS Faculty Member', 'Alumni', 'Other'];
+  const roles = ['Student', 'CCS Faculty Member', 'Alumni', 'Other'].map(name => ({
+    id: name, name, registration_capacity: 20, required_fields: [],
+  }));
+  const navigate = jest.fn();
+  const workspace = {
+    event, roles, venues: [], sessions: [], registration_categories: categories,
+    google_forms_registration_url: googleForm, pre_registration_url: 'https://forms.example.edu/old',
+  };
+  jest.mocked(workspaceRequest).mockImplementation(async <T,>(path?: string) => (
+    path?.endsWith('/enable-registration-categories') ? { ...event, student_pre_registration_only: false } : workspace
+  ) as T);
+  render(<ScheduledEventSettings event={event} navigation={{ navigate } as never} activeTab="pre-reg" />);
+  fireEvent.press(await screen.findByLabelText('Google Forms registration QR code'));
+  expect(screen.getByText(/Edit registration questions in Google Forms/)).toBeTruthy();
+  expect(navigate).toHaveBeenLastCalledWith('QRGenerator', expect.objectContaining({ url: googleForm }));
+  fireEvent.press(screen.getByRole('button', { name: 'Import responses' }));
+  expect(navigate).toHaveBeenLastCalledWith('SummitRegistrationImport', {
+    eventId: event.id, eventName: event.name, timeZone: event.timezone, registrationUrl: googleForm,
+  });
+  fireEvent.press(screen.getByRole('button', { name: 'Design Pre-Registration Form' }));
+  expect(navigate).toHaveBeenLastCalledWith('EvaluationForm', expect.objectContaining({
+    registrationRoles: roles.map(({ id, name }) => ({ id, name })), registrationCategories: categories, categoriesEnabled: false,
+  }));
+  fireEvent.press(screen.getByRole('button', { name: 'Enable all participant categories' }));
+  await waitFor(() => expect(workspaceRequest).toHaveBeenCalledWith('/summit/actions/enable-registration-categories', {}));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Enable all participant categories' })).toBeNull());
+  expect(screen.getByRole('button', { name: 'Import responses' })).toBeTruthy();
+});
+
 test('student-only pre-registration opens the Student template directly', async () => {
   const event = {
     id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
@@ -93,6 +130,33 @@ test('student-only pre-registration opens the Student template directly', async 
   expect(screen.queryByText('Alumni')).toBeNull();
 });
 
+test('participant category filtering stays active when loading the next page', async () => {
+  const event = {
+    id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null,
+  } as const;
+  const category = 'Computer Science Student';
+  const categories = [category, 'Alumni'];
+  const student = { id: 'student', full_name: 'Sample Student', source: 'pre-reg', participant_category: category };
+  const request = jest.mocked(workspaceRequest);
+  request.mockResolvedValueOnce({ people: [], next: null, categories, categoryCounts: { [category]: 2, Alumni: 0 } })
+    .mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [] })
+    .mockResolvedValueOnce({ people: [student], next: 'student', categories })
+    .mockResolvedValueOnce({ people: [{ ...student, id: 'second', full_name: 'Second Student' }], next: null, categories });
+
+  render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="pre-reg" showParticipants />);
+  fireEvent.press(await screen.findByRole('button', { name: 'Filter by category' }));
+  expect(screen.getByRole('button', { name: 'Alumni (0)' })).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: `${category} (2)` }));
+  fireEvent.press(await screen.findByRole('button', { name: 'Load more' }));
+
+  expect(await screen.findByText('Second Student')).toBeTruthy();
+  expect(screen.getByText('Sample Student')).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${category} (2)` })).toBeTruthy();
+  expect(request).toHaveBeenCalledWith('/summit/participants?category=Computer%20Science%20Student');
+  expect(request).toHaveBeenCalledWith('/summit/participants?after=student&category=Computer%20Science%20Student');
+});
+
 test('Registration builder opens the selected session in attendance mode', async () => {
   const event = { id: 'school', name: 'Science Fair', event_date: '2026-12-01', timezone: 'Asia/Manila',
     event_mode: 'scheduled', lifecycle: 'draft', registration_opens_at: null, pre_reg_deadline: null } as const;
@@ -110,28 +174,40 @@ test('Registration builder opens the selected session in attendance mode', async
   }));
 });
 
-test('Summit attendance shows one event QR and keeps session controls', async () => {
+test('Summit attendance keeps the opening sessions together and uses the hosted QR', async () => {
   const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
     event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
-  const path = '/api/event-workspace/summit/student-checkin';
-  const sessions = ['Quiz Bee', 'Technical Competition'].map(title => ({
-    id: title, title, starts_at: '2026-12-02T02:15:00Z', ends_at: '2026-12-02T09:00:00Z',
-    attendance_open_override: null, attendance_url: 'https://old.example.edu/session',
-    attendance_qr_url: 'https://old.example.edu/session',
-  }));
+  const morningId = 'bde8d1a2-b528-483b-9542-d15fabff3cd5';
+  const afternoonId = '9754bb37-ac85-46ab-8261-3ce97e6c488f';
+  const url = `https://synergy-zaproll.vercel.app/forms/${morningId}?type=attendance`;
+  const qr = `${url}&eventId=summit&sessionId=${morningId}`;
+  const sessions = [{
+    id: morningId, title: 'Opening Morning Session',
+    starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z',
+    attendance_open_override: null, attendance_url: url, attendance_qr_url: qr,
+  }, {
+    id: 'quiz-bee', title: 'Quiz Bee', starts_at: '2026-12-02T02:15:00Z', ends_at: '2026-12-02T09:00:00Z',
+    attendance_open_override: null,
+  }, {
+    id: afternoonId, title: 'Opening Afternoon Session',
+    starts_at: '2026-12-02T05:00:00Z', ends_at: '2026-12-02T09:15:00Z',
+    attendance_open_override: null,
+  }];
   jest.mocked(workspaceRequest).mockResolvedValueOnce({
-    event, roles: [], venues: [], sessions, central_attendance_path: path,
+    event, roles: [], venues: [], sessions, central_attendance_path: '/api/event-workspace/summit/student-checkin',
   });
   const navigate = jest.fn();
   render(<ScheduledEventSettings event={event} navigation={{ navigate } as never} activeTab="event-day" />);
 
-  fireEvent.press(await screen.findByLabelText('Central student check-in QR code'));
+  fireEvent.press(await screen.findByLabelText('Attendance form QR code'));
   expect(screen.getAllByLabelText(/QR code$/)).toHaveLength(1);
-  expect(screen.getByLabelText('Attendance for Quiz Bee')).toBeEnabled();
-  expect(screen.getByLabelText('Attendance for Technical Competition')).toBeEnabled();
-  expect(screen.queryByText('Design Attendance Form')).toBeNull();
+  expect(screen.getAllByRole('switch').map(control => control.props.accessibilityLabel)).toEqual([
+    'Attendance for Opening Morning Session', 'Attendance for Opening Afternoon Session', 'Attendance for Quiz Bee',
+  ]);
+  expect(screen.queryByText('Central student check-in')).toBeNull();
+  expect(screen.getByText('Design Attendance Form')).toBeTruthy();
   expect(navigate).toHaveBeenCalledWith('QRGenerator', expect.objectContaining({
-    url: expect.stringContaining(path), type: 'student-checkin',
+    url: qr, type: 'session-attendance',
   }));
 });
 
@@ -150,6 +226,30 @@ test('check-in shows the sessions for the selected day', async () => {
   fireEvent.press(screen.getAllByRole('tab')[1]);
   expect(screen.getByText('Finale')).toBeTruthy();
   expect(screen.queryByText('Opening')).toBeNull();
+});
+
+test('staff check-in uses the selected Summit session and displays rejection and retry results', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
+  const session = { id: 'morning', title: 'Opening Morning', venue_id: 'hall',
+    starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', attendance_open_override: true };
+  const workspace = { event, roles: [], venues: [], sessions: [session],
+    google_forms_registration_url: 'https://docs.google.com/forms/example' };
+  const request = jest.mocked(workspaceRequest);
+  request.mockResolvedValueOnce(workspace)
+    .mockRejectedValueOnce(new Error('Unable to match a registration for this session.'))
+    .mockResolvedValueOnce({ created: false })
+    .mockResolvedValueOnce(workspace);
+  render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="event-day" />);
+  fireEvent.press(await screen.findByRole('button', { name: 'Staff check-in for Opening Morning' }));
+  fireEvent.changeText(screen.getByLabelText('Student number or registration email'), 'faculty@example.test');
+  fireEvent.press(screen.getByRole('button', { name: 'Record check-in' }));
+  expect(await screen.findByText('Unable to match a registration for this session.')).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText('Student number or registration email'), '26-0042');
+  fireEvent.press(screen.getByRole('button', { name: 'Record check-in' }));
+  expect(await screen.findByText('This participant is already checked in.')).toBeTruthy();
+  expect(request).toHaveBeenCalledWith('/summit/sessions/morning/staff-checkin', { email: 'faculty@example.test' });
+  expect(request).toHaveBeenCalledWith('/summit/sessions/morning/staff-checkin', { student_number: '26-0042' });
 });
 
 test('closes one attendance session and restores its scheduled window', async () => {

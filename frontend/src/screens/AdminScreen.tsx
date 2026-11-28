@@ -570,6 +570,7 @@ const handleTogglePreRegStatus = async (newValue: boolean) => {
         
         // Fetch Evaluation Stats
         const { data: evalData, error: evalError } = await supabase
+          .schema('legacy')
           .from('v_evaluation_analytics')
           .select('*')
           .eq('event_id', latestEvent.id);

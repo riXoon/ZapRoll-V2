@@ -1,9 +1,11 @@
 /// <reference types="jest" />
-import { workspaceRequest } from '../eventWorkspace';
+import { summitWorkbookMime, workspaceRequest, workspaceWorkbookRequest } from '../eventWorkspace';
 import { supabase } from '../supabase';
+import { fetch as expoFetch } from 'expo/fetch';
 
 jest.mock('../../config/api', () => ({ API_URL: 'https://api.example.test' }));
 jest.mock('../supabase', () => ({ supabase: { auth: { getSession: jest.fn(), refreshSession: jest.fn() } } }));
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
 const request = jest.fn();
 const originalFetch = globalThis.fetch;
@@ -41,4 +43,17 @@ test('does not refresh or replay a request when the sign-in service is unavailab
   await expect(workspaceRequest()).rejects.toThrow('Could not reach the sign-in service.');
   expect(auth.refreshSession).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+test('uploads raw workbook bytes with the admin token and preview approval header', async () => {
+  jest.mocked(expoFetch).mockResolvedValue({
+    status: 200, ok: true, headers: new Headers(), json: async () => ({ data: 'applied' }),
+  } as Awaited<ReturnType<typeof expoFetch>>);
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  const path = '/event/registration-import/apply?timeZone=Asia%2FManila';
+  await expect(workspaceWorkbookRequest(path, bytes, { 'X-ZapRoll-Import-Preview': 'token' })).resolves.toBe('applied');
+  expect(expoFetch).toHaveBeenCalledWith(`https://api.example.test/api/event-workspace${path}`, {
+    method: 'POST', body: bytes,
+    headers: { Authorization: 'Bearer old-token', 'Content-Type': summitWorkbookMime, 'X-ZapRoll-Import-Preview': 'token' },
+  });
 });

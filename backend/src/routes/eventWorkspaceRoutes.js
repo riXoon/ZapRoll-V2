@@ -1,8 +1,9 @@
 const express = require('express');
-const { timingSafeEqual } = require('node:crypto');
+const { createHash, timingSafeEqual } = require('node:crypto');
 const db = require('../config/supabase');
 const auth = require('../middleware/authMiddleware');
 const renderStudentCheckin = require('../views/studentCheckin');
+const { workbookType, categories: summitParticipantCategories, studentPrograms, parseSummitWorkbook } = require('../models/summitWorkbook');
 
 const router = express.Router();
 const eventFields = 'id,name,event_date,event_mode,lifecycle,timezone,registration_opens_at,pre_reg_deadline,pre_reg_manual,pre_reg_open,archived_at';
@@ -12,6 +13,9 @@ const venueFields = 'id,name,capacity,role_caps';
 const sessionFields = 'id,venue_id,title,starts_at,ends_at,checkin_opens_at,walkins_open_at,capacity,role_caps,attendance_url,feedback_url,reserved_students';
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const summitId = 'dd191aad-6220-4683-96e0-c82e051acb9c';
+const summitGoogleForm = 'https://docs.google.com/forms/d/e/1FAIpQLSd03MExuWii_Z8WwI266kMQaOvxpZ_6jBcyWYb9DXXSBK0XxA/viewform';
+const participantCategoryPath = 'metadata->>participant_category';
+const participantCategoryFields = 'participant_category:metadata->>participant_category,participant_category_other:metadata->>participant_category_other';
 const sessionForms = new Map([
   ['evaluation', { template: 'feedback_template', link: 'feedback_url' }],
   ['attendance', { template: 'attendance_template', link: 'attendance_url' }],
@@ -50,11 +54,45 @@ async function studentRegistrationRole(eventId) {
 }
 
 function registrationForm(event, role) {
+  const pages = event.id === summitId && !event.student_pre_registration_only
+    ? role.registration_template.questions.map(page => ({
+      ...page,
+      questions: page.questions.filter(question => ![
+        'participant_category', 'participant_category_other', 'student_program',
+      ].includes(question.id) && !/^day_[123]_session_(preference|id)$/.test(question.id)),
+    }))
+    : role.registration_template.questions;
   return {
     id: role.id, type: 'pre-registration', eventId: event.id, roleId: role.id, eventName: event.name, roleName: role.name,
-    title: role.registration_template.title, pages: role.registration_template.questions,
+    title: role.registration_template.title, pages,
     requiredFields: role.required_fields,
   };
+}
+
+function summitCategoryOptions(roles) {
+  return summitParticipantCategories.flatMap(category => {
+    const program = studentPrograms.find(name => `${name} Student` === category);
+    const role = roles.find(item => item.name.trim().toLowerCase() === (program ? 'student' : category.toLowerCase()));
+    return role ? [{ value: category, label: category, roleId: role.id, ...(category === 'Other' && { hasOther: true }) }] : [];
+  });
+}
+
+async function summitRegistrationConfig(eventId) {
+  const [roleRows, choices, schedule] = await Promise.all([
+    result(db.from('event_roles').select(`${roleFields},registration_template`).eq('event_id', eventId).order('name')),
+    result(db.rpc('ccs_summit_session_choices')),
+    result(db.from('event_schedule').select('id,starts_at,ends_at,venue:event_venues(name)').eq('event_id', eventId)),
+  ]);
+  const roles = roleRows.filter(role => role.registration_template && role.registration_url)
+    .map(({ registration_template, ...role }) => role);
+  const sessions = new Map(schedule.map(session => [session.id, session]));
+  const sessionChoices = choices.filter(choice => sessions.has(choice.session_id))
+    .sort((a, b) => a.day_number - b.day_number || a.sort_order - b.sort_order)
+    .map(choice => {
+      const session = sessions.get(choice.session_id);
+      return { id: session.id, label: choice.label, day: choice.day_number, startsAt: session.starts_at, endsAt: session.ends_at, venue: session.venue?.name };
+    });
+  return { roles, participantCategories: summitCategoryOptions(roles), sessionChoices };
 }
 
 async function selectSessions(query) {
@@ -170,8 +208,14 @@ router.get('/forms/:formId', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!uuidPattern.test(formId)) fail(404, 'Form not found.');
   if (type === 'pre-registration') {
-    const role = await result(db.from('event_roles').select('id,event_id,name,registration_url,registration_template,required_fields')
+    let role = await result(db.from('event_roles').select('id,event_id,name,registration_url,registration_template,required_fields')
       .eq('id', formId).maybeSingle());
+    if (!role) {
+      // Also allow fetching the shared event-wide pre-registration form using the event UUID
+      const eventRoles = await result(db.from('event_roles').select('id,event_id,name,registration_url,registration_template,required_fields')
+        .eq('event_id', formId).not('registration_template', 'is', null).not('registration_url', 'is', null).order('name').limit(1));
+      role = eventRoles?.[0] || null;
+    }
     if (!role?.registration_template || !role.registration_url) fail(404, 'Form not found.');
     const event = await eventById(role.event_id);
     if (event.student_pre_registration_only && !isStudentRole(role)) fail(404, 'Form not found.');
@@ -189,7 +233,6 @@ router.get('/forms/:formId', async (req, res) => {
   const template = session?.[form.template];
   if (!template || !session[form.link]) fail(404, 'Form not found.');
   const event = await eventById(session.event_id);
-  if (type === 'attendance' && event.id === summitId) fail(410, 'Use the central student check-in QR at the attendance desk.');
   if (event.lifecycle === 'archived') fail(410, 'This form is closed.');
   if (event.event_mode !== 'scheduled' || event.lifecycle !== 'active') fail(404, 'Form not found.');
   if (type === 'attendance') {
@@ -203,7 +246,8 @@ router.get('/forms/:formId', async (req, res) => {
     id: formId, type, eventId: event.id, sessionId: formId,
     eventName: event.name, sessionTitle: session.title,
     title: template.title, pages: template.questions,
-    ...(type === 'attendance' && { walkinsOpenAt: session.walkins_open_at }),
+    ...(type === 'attendance' && event.id !== summitId && { walkinsOpenAt: session.walkins_open_at }),
+    ...(type === 'attendance' && event.id === summitId && { registrationRequired: true }),
   } });
 });
 
@@ -231,8 +275,18 @@ router.get('/:id/config', async (req, res) => {
         ? registrationForm(event, role) : null;
       return res.json({ data: { event: publicEvent, roles: [student], form } });
     }
-    const roles = open ? await result(db.from('event_roles').select(roleFields).eq('event_id', event.id).order('name')) : [];
-    return res.json({ data: { event: publicEvent, roles } });
+    if (open && event.id === summitId) {
+      const summitConfig = await summitRegistrationConfig(event.id);
+      const roleWithForm = await result(db.from('event_roles').select('id,event_id,name,registration_url,registration_template,required_fields')
+        .eq('event_id', event.id).not('registration_template', 'is', null).not('registration_url', 'is', null).order('name').limit(1));
+      const form = roleWithForm?.[0] ? registrationForm(event, roleWithForm[0]) : null;
+      return res.json({ data: { event: publicEvent, ...summitConfig, form } });
+    }
+    const roleRows = open ? await result(db.from('event_roles').select(`${roleFields},registration_template`).eq('event_id', event.id).order('name')) : [];
+    const roles = roleRows.map(({ registration_template, ...role }) => role);
+    const firstWithTemplate = roleRows.find(r => r.registration_template && r.registration_url);
+    const form = firstWithTemplate ? registrationForm(event, firstWithTemplate) : null;
+    return res.json({ data: { event: publicEvent, roles, form } });
   }
   res.json({ data: { event: publicEvent, ...await eventConfiguration(event.id) } });
 });
@@ -241,9 +295,7 @@ router.post('/:id/submissions/:action', async (req, res) => {
   confirmFormsIntegration(req);
   const { action, id } = req.params;
   if (!['pre-registration', 'attendance', 'feedback'].includes(action)) fail(404, 'Unknown submission type.');
-  if (action === 'attendance' && id.toLowerCase() === summitId) {
-    fail(410, 'Use the central student check-in QR at the attendance desk.');
-  }
+  const summitAttendance = action === 'attendance' && id.toLowerCase() === summitId;
   const { session_id: sessionId, email, student_number: studentNumber, role_id: roleId, full_name: fullName, metadata, answers } = req.body || {};
   const studentCheckin = action === 'attendance' && studentNumber !== undefined;
   if (studentCheckin && (email !== undefined || !validStudentNumber(studentNumber))) {
@@ -251,10 +303,36 @@ router.post('/:id/submissions/:action', async (req, res) => {
   }
   if (action !== 'pre-registration' && !uuidPattern.test(sessionId)) fail(400, 'Choose a valid session.');
   if (!studentCheckin && typeof email !== 'string') fail(400, 'Provide the verified email.');
+  const registrationEvent = action === 'pre-registration' ? await eventById(id) : null;
+  if (registrationEvent?.id === summitId && !registrationEvent.student_pre_registration_only) {
+    if (!preRegistrationOpen(registrationEvent)) fail(410, 'Pre-registration is closed.');
+    if (typeof fullName !== 'string' || !fullName.trim() || fullName.trim().length > 200) fail(400, 'Enter your full name.');
+    const category = typeof metadata?.participant_category === 'string' ? metadata.participant_category.trim() : '';
+    if (!summitParticipantCategories.includes(category)) fail(400, 'Choose a participant category.');
+    const description = typeof metadata.participant_category_other === 'string' ? metadata.participant_category_other.trim() : '';
+    if (category === 'Other' && (!description || description.length > 200)) fail(400, 'Describe your participant category.');
+    const program = studentPrograms.find(name => `${name} Student` === category);
+    const cleanedMetadata = { ...metadata, participant_category: category };
+    if (program) {
+      if (!validStudentNumber(metadata.student_number)) fail(400, 'Enter a valid student number.');
+      cleanedMetadata.student_program = program;
+    } else {
+      delete cleanedMetadata.student_number;
+      delete cleanedMetadata.student_program;
+    }
+    if (category === 'Other') cleanedMetadata.participant_category_other = description;
+    else delete cleanedMetadata.participant_category_other;
+    const response = await db.rpc('submit_summit_custom_registration', {
+      p_event: id, p_data: { email, full_name: fullName, role_id: roleId, metadata: cleanedMetadata },
+    });
+    if (response.error?.code === 'PGRST202') fail(503, 'Custom Summit registration is temporarily unavailable.');
+    const data = await result(response);
+    res.set('Cache-Control', 'no-store');
+    return res.status(data.created ? 201 : 200).json({ data: { ...data, event_name: registrationEvent.name, timezone: registrationEvent.timezone } });
+  }
   if (!studentCheckin && action !== 'feedback' && metadata?.student_number !== undefined && !validStudentNumber(metadata.student_number)) {
     fail(400, 'Enter a valid student number.');
   }
-  const registrationEvent = action === 'pre-registration' ? await eventById(id) : null;
   let registrationRoleId = roleId;
   if (registrationEvent?.student_pre_registration_only) {
     if (!preRegistrationOpen(registrationEvent)) fail(410, 'Pre-registration is closed.');
@@ -265,11 +343,13 @@ router.post('/:id/submissions/:action', async (req, res) => {
   const withAttendanceAnswers = action === 'attendance' && answers !== undefined;
   const rpc = studentCheckin ? 'submit_scheduled_student_attendance'
     : withAttendanceAnswers ? 'submit_scheduled_attendance' : 'submit_scheduled_event';
-  const data = await result(db.rpc(rpc, {
+  const submission = studentCheckin ? { student_number: studentNumber, ...(answers !== undefined && { answers }) }
+    : summitAttendance ? { email, answers }
+      : { email, role_id: registrationRoleId, full_name: fullName, metadata, answers };
+  const data = summitAttendance ? await submitSummitAttendance(id, sessionId, submission) : await result(db.rpc(rpc, {
     p_event: id, p_session: sessionId || null,
     ...(rpc === 'submit_scheduled_event' && { p_action: action }),
-    p_data: studentCheckin ? { student_number: studentNumber, ...(answers !== undefined && { answers }) }
-      : { email, role_id: registrationRoleId, full_name: fullName, metadata, answers },
+    p_data: submission,
   }));
   const event = registrationEvent || await eventById(id);
   const session = sessionId && await result(db.from('event_schedule')
@@ -284,6 +364,14 @@ router.post('/:id/submissions/:action', async (req, res) => {
 function validStudentNumber(value) {
   return typeof value === 'string' && value.length <= 128
     && /^[a-z\d][a-z\d-]{0,63}$/i.test(value.replace(/\s/g, '').replace(/[‐‑‒–—−]/g, '-'));
+}
+
+async function submitSummitAttendance(eventId, sessionId, data) {
+  const response = await db.rpc('submit_summit_session_attendance', {
+    p_event: eventId, p_session: sessionId, p_data: data,
+  });
+  if (response.error?.code === 'PGRST202') fail(503, 'Session check-in is temporarily unavailable.');
+  return result(response);
 }
 
 const attemptsByAddress = new Map();
@@ -343,6 +431,20 @@ router.use(auth, async (req, res, next) => {
   next();
 });
 
+router.post('/:id/sessions/:sessionId/staff-checkin', async (req, res) => {
+  const { id, sessionId } = req.params;
+  if (id.toLowerCase() !== summitId) fail(404, 'Staff check-in is unavailable for this event.');
+  if (!uuidPattern.test(sessionId)) fail(400, 'Choose a valid session.');
+  const { student_number: studentNumber, email } = req.body ?? {};
+  if (studentNumber !== undefined ? email !== undefined || !validStudentNumber(studentNumber)
+    : typeof email !== 'string' || !email.trim() || email.trim().length > 254) {
+    fail(400, 'Enter the participant’s student number or registration email.');
+  }
+  const data = await submitSummitAttendance(id, sessionId,
+    studentNumber !== undefined ? { student_number: studentNumber } : { email: email.trim() });
+  res.status(data.created ? 201 : 200).json({ data });
+});
+
 router.get('/', async (req, res) => {
   const events = await result(db.from('events').select(eventFields).order('event_date', { ascending: false }));
   res.json({ data: events });
@@ -369,8 +471,9 @@ router.get('/:id', async (req, res) => {
   res.json({ data: {
     event,
     ...await eventConfiguration(event.id, true),
-    ...(event.id === summitId && event.event_mode === 'scheduled' && event.lifecycle !== 'archived' && {
-      central_attendance_path: `/api/event-workspace/${event.id}/student-checkin`,
+    ...(event.id === summitId && {
+      google_forms_registration_url: summitGoogleForm,
+      registration_categories: summitParticipantCategories,
     }),
   } });
 });
@@ -401,16 +504,17 @@ router.get('/:id/roles/:roleId/pre-registration-template', async (req, res) => {
 router.post('/:id/roles/:roleId/pre-registration-template', async (req, res) => {
   const { id, roleId } = req.params;
   if (!uuidPattern.test(roleId)) fail(400, 'Choose a role for this event.');
-  const update = { registration_template: readFormTemplate(req.body) };
+  const template = readFormTemplate(req.body);
+  const update = { registration_template: template };
   const event = await eventById(id);
   if (event.event_mode !== 'scheduled' || event.lifecycle === 'archived') fail(409, 'This event cannot be edited here.');
   const roles = await result(db.from('event_roles').select('id,registration_url').eq('event_id', id));
+  if (!roles.some(r => r.id === roleId)) fail(404, 'Role not found for this event.');
   const url = sharedPreRegistrationUrl(roles, id) || formUrl(id, 'pre-registration');
   if (url) update.registration_url = url;
-  const role = await result(db.from('event_roles').update(update)
-    .eq('event_id', id).eq('id', roleId).select('registration_template').maybeSingle());
-  if (!role) fail(404, 'Role not found for this event.');
-  res.json({ data: { ...role.registration_template, formId: roleId, type: 'pre-registration', url, shared: !!url } });
+  // Apply the unified pre-registration form template and shared link to all roles in this event
+  await result(db.from('event_roles').update(update).eq('event_id', id));
+  res.json({ data: { ...template, formId: roleId, type: 'pre-registration', url, shared: !!url, appliedToAllRoles: true } });
 });
 
 for (const [type, form] of sessionForms) {
@@ -475,8 +579,20 @@ router.get('/:id/dashboard', async (req, res) => {
 
 router.post('/:id/actions/:action', async (req, res) => {
   const { id, action } = req.params;
-  if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'pre-reg-status', 'attendance-status'].includes(action)) fail(404, 'Unknown event action.');
+  if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'pre-reg-status', 'attendance-status', 'enable-registration-categories'].includes(action)) fail(404, 'Unknown event action.');
   const data = { ...req.body };
+  if (action === 'enable-registration-categories') {
+    if (id.toLowerCase() !== summitId) fail(404, 'This setting is unavailable for the event.');
+    const event = await eventById(id);
+    if (event.event_mode !== 'scheduled' || event.lifecycle === 'archived') fail(409, 'This event cannot be edited.');
+    const roles = await result(db.from('event_roles').select('id,name').eq('event_id', id));
+    if (summitCategoryOptions(roles).length !== summitParticipantCategories.length) {
+      fail(409, 'Set up the Student, CCS Faculty Member, Alumni, and Other roles first.');
+    }
+    const saved = await result(db.from('events').update({ student_pre_registration_only: false })
+      .eq('id', id).select(eventRegistrationFields).maybeSingle());
+    return res.json({ data: saved });
+  }
   if (action === 'attendance-status') {
     if (!uuidPattern.test(data.id) || ![true, false, null].includes(data.open)) {
       fail(400, 'Choose a session and set attendance to open, closed, or scheduled.');
@@ -529,17 +645,88 @@ async function readEventRows(table, columns, eventId) {
   }
 }
 
+router.get('/:id/registration-import', async (req, res) => {
+  if (req.params.id.toLowerCase() !== summitId) fail(404, 'Import not found.');
+  const path = 'metadata->>google_forms_imported_at';
+  const latest = await result(db.from('event_participants').select(`imported_at:${path}`)
+    .eq('event_id', summitId).order(path, { ascending: false, nullsFirst: false }).limit(1).maybeSingle());
+  const lastImportedAt = latest?.imported_at;
+  res.json({ data: { lastImportedAt: Number.isFinite(Date.parse(lastImportedAt)) ? lastImportedAt : null } });
+});
+
+router.post('/:id/registration-import/:mode', express.raw({ type: workbookType, limit: '3mb', inflate: false }), async (req, res) => {
+  const { id, mode } = req.params;
+  if (id.toLowerCase() !== summitId || !['preview', 'apply'].includes(mode)) fail(404, 'Import not found.');
+  if (!req.is(workbookType)) fail(415, 'Upload a Google Forms .xlsx workbook.');
+  const timeZone = req.query.timeZone;
+  if (typeof timeZone !== 'string' || !/^[A-Za-z0-9_+/-]{1,64}$/.test(timeZone)) {
+    fail(400, 'Choose the time zone used by the Google response sheet.');
+  }
+  const workbook = await parseSummitWorkbook(req.body);
+  const workbookDigest = createHash('sha256').update(req.body).update('\0').update(timeZone).digest('hex');
+  const providedToken = req.get('X-ZapRoll-Import-Preview');
+  const correctionRows = req.get('X-ZapRoll-Import-Corrections') ?? '';
+  if (mode === 'apply' && !/^[a-f0-9]{64}\.[a-f0-9]{32}$/.test(providedToken ?? '')) {
+    fail(400, 'Preview the workbook before applying the import.');
+  }
+  if (mode === 'apply' && !providedToken.startsWith(`${workbookDigest}.`)) {
+    fail(409, 'The workbook or time zone has changed. Preview the import again.');
+  }
+  if (correctionRows && !/^\d{1,7}(,\d{1,7})*$/.test(correctionRows)) {
+    fail(400, 'Choose corrections from the current preview.');
+  }
+
+  const response = await db.rpc('import_summit_google_forms', {
+    p_event: id, p_admin: req.user.id, p_rows: workbook.records, p_timezone: timeZone,
+    ...(mode === 'apply' && {
+      p_preview_token: providedToken.split('.')[1],
+      p_correction_rows: correctionRows ? [...new Set(correctionRows.split(',').map(Number))] : [],
+    }),
+  });
+  if (response.error?.code === 'PGRST202') fail(503, 'Apply the Summit Excel import migration before using the importer.');
+  const plan = await result(response);
+  const decisions = new Map(plan.rows.map(row => [row.rowNumber, row]));
+  const rows = workbook.rows.map(row => ({ ...row, ...decisions.get(row.rowNumber) }));
+  const totals = { ready: 0, correction: 0, skip: 0, review: 0 };
+  for (const row of rows) totals[row.status]++;
+  res.set('Cache-Control', 'no-store');
+  res.json({ data: {
+    rows, totals, applied: plan.applied, appliedRows: plan.appliedRows, appliedAt: plan.appliedAt,
+    previewToken: `${workbookDigest}.${plan.previewToken}`,
+  } });
+});
+
 router.get('/:id/participants', async (req, res) => {
   const event = await eventById(req.params.id);
   if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
-  let query = db.from('event_participants').select('id,full_name,email,source,role_id')
+  const summit = event.id === summitId;
+  const category = req.query.category;
+  if (category !== undefined && (!summit || !summitParticipantCategories.includes(category))) {
+    fail(400, 'Choose a participant category for this event.');
+  }
+  let query = db.from('event_participants').select(
+    'id,full_name,email,source,role_id' + (summit ? `,${participantCategoryFields}` : ''),
+  )
     .eq('event_id', event.id).order('id').limit(51);
+  if (category !== undefined) query = query.eq(participantCategoryPath, category);
   if (req.query.after) {
     if (!uuidPattern.test(req.query.after)) fail(400, 'Invalid participant cursor.');
     query = query.gt('id', req.query.after);
   }
-  const people = await result(query);
-  res.json({ data: { people: people.slice(0, 50), next: people.length > 50 ? people[49].id : null } });
+  const categoryCounts = summit && category === undefined && !req.query.after
+    ? Promise.all(summitParticipantCategories.map(async label => {
+      const count = await countRows(db.from('event_participants').select('id', { count: 'exact', head: true })
+        .eq('event_id', event.id).eq(participantCategoryPath, label));
+      return [label, count];
+    })).then(Object.fromEntries)
+    : undefined;
+  const [people, counts] = await Promise.all([result(query), categoryCounts]);
+  res.json({ data: {
+    people: people.slice(0, 50),
+    next: people.length > 50 ? people[49].id : null,
+    ...(summit && { categories: summitParticipantCategories }),
+    ...(counts && { categoryCounts: counts }),
+  } });
 });
 
 function csvCell(value) {
@@ -595,14 +782,20 @@ router.get('/:id/report/:kind', async (req, res) => {
       : [];
   const { roles, venues, sessions } = await eventConfiguration(event.id);
   if (filter && !sessions.some(session => session.id === filter)) fail(400, 'Choose a session for this event.');
-  const people = await readEventRows('event_participants', 'id,full_name,email,role_id,source,created_at', event.id);
+  const summit = event.id === summitId;
+  const people = await readEventRows('event_participants',
+    'id,full_name,email,role_id,source,created_at' + (summit ? `,${participantCategoryFields}` : ''), event.id);
   const roleById = new Map(roles.map(role => [role.id, role.name]));
   const identity = person => [person.full_name, person.email, roleById.get(person.role_id), person.source];
   const columns = ['Name', 'Email', 'Role', 'Registration type'];
   let rows;
   if (kind === 'participants') {
     columns.push('Registered at (UTC)');
-    rows = people.map(person => [...identity(person), person.created_at]);
+    if (summit) columns.push('Participant category', 'Other category response');
+    rows = people.map(person => [
+      ...identity(person), person.created_at,
+      ...(summit ? [person.participant_category, person.participant_category_other] : []),
+    ]);
   } else {
     const personById = new Map(people.map(person => [person.id, person]));
     const sessionById = new Map(sessions.map(session => [session.id, session]));
@@ -610,11 +803,14 @@ router.get('/:id/report/:kind', async (req, res) => {
     const day = new Intl.DateTimeFormat('en-CA', { dateStyle: 'short', timeZone: event.timezone });
     columns.push('Event day', 'Session', 'Venue');
     columns.push(...(kind === 'attendance' ? ['Checked in at (UTC)'] : ['Submitted at (UTC)', 'Answers']));
+    if (summit) columns.push('Participant category');
     rows = activity.filter(row => !filter || row.session_id === filter).map(row => {
       const session = sessionById.get(row.session_id);
-      return [...identity(personById.get(row.participant_id)), day.format(new Date(session.starts_at)),
+      const person = personById.get(row.participant_id);
+      return [...identity(person), day.format(new Date(session.starts_at)),
         session.title, venueById.get(session.venue_id),
-        ...(kind === 'attendance' ? [row.checked_in_at] : [row.submitted_at, JSON.stringify(row.answers)])];
+        ...(kind === 'attendance' ? [row.checked_in_at] : [row.submitted_at, JSON.stringify(row.answers)]),
+        ...(summit ? [person.participant_category] : [])];
     });
   }
   sendCsv(res, event.id, kind, columns, rows);

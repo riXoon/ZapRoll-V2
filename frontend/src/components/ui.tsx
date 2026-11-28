@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardTypeOptions } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardTypeOptions, ReturnKeyTypeOptions } from 'react-native';
+import { Eye, EyeOff } from 'lucide-react-native';
 import { eventPalette as palette } from './eventPalette';
+import { eventFonts, touchHitSlop } from './eventLayout';
 
 interface InputProps {
   label: string;
@@ -12,6 +14,9 @@ interface InputProps {
   keyboardType?: KeyboardTypeOptions;
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
   autoFocus?: boolean;
+  returnKeyType?: ReturnKeyTypeOptions;
+  onSubmitEditing?: () => void;
+  inputRef?: React.Ref<TextInput>;
 }
 
 export const Input = ({
@@ -24,27 +29,45 @@ export const Input = ({
   keyboardType,
   autoCapitalize,
   autoFocus,
+  returnKeyType,
+  onSubmitEditing,
+  inputRef,
 }: InputProps) => {
   const [focused, setFocused] = useState(false);
+  const [hidden, setHidden] = useState(Boolean(secureTextEntry));
   return (
     <View style={styles.inputWrapper}>
       <Text style={styles.label}>{label}</Text>
       <View style={[styles.inputContainer, focused && styles.inputFocused]}>
         <TextInput
+          ref={inputRef}
           placeholder={placeholder}
           accessibilityLabel={label}
           editable={editable}
-          placeholderTextColor="#94a3b8"
+          placeholderTextColor={palette.muted}
           value={value}
           onChangeText={onChangeText}
-          secureTextEntry={secureTextEntry}
+          secureTextEntry={secureTextEntry ? hidden : false}
           keyboardType={keyboardType}
           autoCapitalize={autoCapitalize}
           autoFocus={autoFocus}
+          returnKeyType={returnKeyType}
+          onSubmitEditing={onSubmitEditing}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           style={styles.input}
         />
+        {secureTextEntry && (
+          <TouchableOpacity
+            hitSlop={touchHitSlop}
+            accessibilityRole="button"
+            accessibilityLabel={hidden ? 'Show password' : 'Hide password'}
+            onPress={() => setHidden(value => !value)}
+            style={styles.eyeButton}
+          >
+            {hidden ? <Eye size={19} color={palette.muted} /> : <EyeOff size={19} color={palette.blue.ink} />}
+          </TouchableOpacity>
+        )}
       </View>
     </View>
   );
@@ -90,12 +113,15 @@ const styles = StyleSheet.create({
   },
   label: {
     color: palette.secondary,
-    fontSize: 14,
+    fontFamily: eventFonts.semibold,
+    fontSize: 13,
     marginBottom: 8,
     fontWeight: '600',
   },
   inputContainer: {
-    backgroundColor: palette.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: palette.canvas,
     borderWidth: 1,
     borderColor: '#334155',
     borderRadius: 12,
@@ -104,11 +130,20 @@ const styles = StyleSheet.create({
     borderColor: palette.blue.edge,
   },
   input: {
+    flex: 1,
     color: palette.text,
-    fontSize: 16,
+    fontFamily: eventFonts.regular,
+    fontSize: 15,
     minHeight: 50,
     paddingHorizontal: 14,
     paddingVertical: 12,
+  },
+  eyeButton: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingRight: 4,
   },
   button: {
     minHeight: 50,
@@ -129,7 +164,8 @@ const styles = StyleSheet.create({
     borderColor: '#334155',
   },
   buttonText: {
-    fontSize: 16,
+    fontFamily: eventFonts.bold,
+    fontSize: 15,
     fontWeight: '700',
     flexShrink: 1,
     textAlign: 'center',

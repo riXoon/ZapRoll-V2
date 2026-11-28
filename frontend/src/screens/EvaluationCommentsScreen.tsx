@@ -225,6 +225,7 @@ const EvaluationCommentsScreen = ({ route, navigation }: any) => {
 
       // 2. Fetch Templates
       const { data: templateData, error: tError } = await supabase
+        .schema('legacy')
         .from('evaluation_templates')
         .select('*')
         .eq('event_id', activeEvent.id);
@@ -238,6 +239,7 @@ const EvaluationCommentsScreen = ({ route, navigation }: any) => {
 
       // 3. Fetch Responses from View
       const { data: respData, error: rError } = await supabase
+        .schema('legacy')
         .from('v_evaluation_analytics')
         .select('*')
         .eq('event_id', activeEvent.id);

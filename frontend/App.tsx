@@ -8,12 +8,21 @@ import { Alert, AppState, View, Platform, Text, ActivityIndicator, ScrollView, S
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Home, Settings, BarChart3, CalendarDays, ArrowRight, type LucideIcon } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
+import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
 import { supabase } from './src/lib/supabase';
+
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 import type { Session } from '@supabase/supabase-js';
 import { Button } from './src/components/ui';
 import { BrandMark, EventBanner, eventLayout } from './src/components/eventLayout';
 
 import { EventSelectionProvider, useEventSelection } from './src/lib/eventSelection';
+import EventOverviewScreen from './src/screens/EventOverviewScreen';
+import EventWorkspaceScreen from './src/screens/EventWorkspaceScreen';
+import HomeScreen from './src/screens/HomeScreen';
+import AdminScreen from './src/screens/AdminScreen';
+import AnalyticsScreen from './src/screens/AnalyticsScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -36,6 +45,8 @@ function MainTabs({ userId }: { userId: string }) {
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
+        freezeOnBlur: true,
+        lazy: false,
         tabBarStyle: {
           backgroundColor: palette.surface,
           borderTopColor: palette.edge,
@@ -60,7 +71,7 @@ function MainTabs({ userId }: { userId: string }) {
       />
       <Tab.Screen
         name="Events"
-        getComponent={() => require('./src/screens/EventWorkspaceScreen').default}
+        component={EventWorkspaceScreen}
         options={{ tabBarIcon: tabIcon(CalendarDays) }}
       />
       <Tab.Screen 
@@ -89,10 +100,8 @@ function SelectedHome(props: any) {
   if (!selectedEvent) return <ChooseEvent navigation={props.navigation} title="Event overview"
     description="Choose an event to see its status and next steps." showSignOut />;
   if (selectedEvent.event_mode === 'scheduled') {
-    const EventOverview = require('./src/screens/EventOverviewScreen').default;
-    return <EventOverview key={selectedEvent.id} event={selectedEvent} mode="home" navigation={props.navigation} />;
+    return <EventOverviewScreen key={selectedEvent.id} event={selectedEvent} mode="home" navigation={props.navigation} />;
   }
-  const HomeScreen = require('./src/screens/HomeScreen').default;
   return <HomeScreen key={selectedEvent.id} {...props} selectedEvent={selectedEvent} />;
 }
 
@@ -124,7 +133,6 @@ function SelectedConfig(props: any) {
   const { selectedEvent } = useEventSelection();
   if (!selectedEvent) return <ChooseEvent navigation={props.navigation} title="Event settings"
     description="Choose an event to manage its settings." />;
-  const AdminScreen = require('./src/screens/AdminScreen').default;
   return <AdminScreen key={selectedEvent.id} {...props} selectedEvent={selectedEvent} />;
 }
 
@@ -133,16 +141,26 @@ function SelectedAnalytics(props: any) {
   if (!selectedEvent) return <ChooseEvent navigation={props.navigation} title="Analytics"
     description="Choose an event to view its registrations and attendance." />;
   if (selectedEvent.event_mode === 'scheduled') {
-    const EventOverview = require('./src/screens/EventOverviewScreen').default;
-    return <EventOverview key={selectedEvent.id} event={selectedEvent} mode="analytics" navigation={props.navigation} />;
+    return <EventOverviewScreen key={selectedEvent.id} event={selectedEvent} mode="analytics" navigation={props.navigation} />;
   }
-  const AnalyticsScreen = require('./src/screens/AnalyticsScreen').default;
   return <AnalyticsScreen key={selectedEvent.id} {...props} selectedEvent={selectedEvent} />;
 }
 
 export default function App() {
   const [session, setSession] = React.useState<Session | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
+  const [fontsLoaded, fontError] = useFonts({
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+  });
+
+  React.useEffect(() => {
+    if (!isLoading && (fontsLoaded || fontError)) {
+      void SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [isLoading, fontsLoaded, fontError]);
 
   React.useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
@@ -161,7 +179,7 @@ export default function App() {
     };
   }, []);
 
-  if (isLoading) {
+  if (isLoading || (!fontsLoaded && !fontError)) {
     return (
       <View style={{ flex: 1, backgroundColor: '#020617', alignItems: 'center', justifyContent: 'center' }}>
         <ActivityIndicator size="large" color="#3b82f6" />
@@ -175,7 +193,8 @@ export default function App() {
       <Stack.Navigator 
         screenOptions={{
           headerShown: false,
-          animation: 'fade',
+          freezeOnBlur: true,
+          animation: Platform.OS === 'ios' ? 'default' : 'slide_from_right',
         }}
       >
         {session ? (
@@ -192,6 +211,7 @@ export default function App() {
             <Stack.Screen name="Ticket" getComponent={() => require('./src/screens/TicketScreen').default} />
             <Stack.Screen name="EvaluationBridge" getComponent={() => require('./src/screens/EvaluationBridgeScreen').default} />
             <Stack.Screen name="EvaluationForm" getComponent={() => require('./src/screens/EvaluationFormScreen').default} />
+            <Stack.Screen name="SummitRegistrationImport" getComponent={() => require('./src/screens/SummitRegistrationImportScreen').default} />
             <Stack.Screen name="ParticipantEvaluation" getComponent={() => require('./src/screens/ParticipantEvaluationScreen').default} />
             <Stack.Screen name="TurnoutDashboard" getComponent={() => require('./src/screens/TurnoutDashboardScreen').default} />
             <Stack.Screen name="Whitelist" getComponent={() => require('./src/screens/WhitelistScreen').default} />
@@ -199,6 +219,7 @@ export default function App() {
             <Stack.Screen name="EvaluationDetail" getComponent={() => require('./src/screens/EvaluationDetailScreen').default} />
             <Stack.Screen name="EvaluationComments" getComponent={() => require('./src/screens/EvaluationCommentsScreen').default} />
             <Stack.Screen name="PosterWhitelist" getComponent={() => require('./src/screens/PosterWhitelistScreen').default} />
+            <Stack.Screen name="ScheduledAnalyticsDetail" getComponent={() => require('./src/screens/ScheduledAnalyticsDetailScreen').default} />
           </>
         ) : (
           // Unauthenticated Stack

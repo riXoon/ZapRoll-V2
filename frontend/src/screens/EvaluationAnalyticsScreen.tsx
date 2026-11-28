@@ -427,6 +427,7 @@ const EvaluationAnalyticsScreen = ({ navigation, route }: any) => {
 
       // 2. Fetch Templates
       const { data: templateData, error: tError } = await supabase
+        .schema('legacy')
         .from('evaluation_templates')
         .select('*')
         .eq('event_id', activeEvent.id);
@@ -441,6 +442,7 @@ const EvaluationAnalyticsScreen = ({ navigation, route }: any) => {
 
       // 3. Fetch Responses from View
       const { data: respData, error: rError } = await supabase
+        .schema('legacy')
         .from('v_evaluation_analytics')
         .select('*')
         .eq('event_id', activeEvent.id);
@@ -735,7 +737,7 @@ const styles = StyleSheet.create({
   },
   headerSub: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#94a3b8',
   },
   sessionBar: {
     flexDirection: 'row',
@@ -756,7 +758,7 @@ const styles = StyleSheet.create({
     borderColor: '#3b82f6',
   },
   sessionTabText: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 13,
     fontWeight: '600',
   },
@@ -786,7 +788,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(59, 130, 246, 0.1)',
   },
   tabText: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontWeight: 'bold',
     fontSize: 14,
   },
@@ -811,8 +813,8 @@ const styles = StyleSheet.create({
     borderColor: '#1e293b',
   },
   metricLabel: {
-    color: '#64748b',
-    fontSize: 11,
+    color: '#94a3b8',
+    fontSize: 12,
     fontWeight: 'bold',
     marginBottom: 8,
     textTransform: 'uppercase',
@@ -838,7 +840,7 @@ const styles = StyleSheet.create({
   },
   metricBadgeText: {
     color: '#3b82f6',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
   },
   sectionCard: {
@@ -894,7 +896,7 @@ const styles = StyleSheet.create({
   },
   scaleTypeText: {
     color: '#8b5cf6',
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: '800',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
@@ -922,7 +924,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   ratingTotal: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 12,
     fontWeight: '500',
   },
@@ -956,8 +958,8 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   breakdownCount: {
-    color: '#64748b',
-    fontSize: 11,
+    color: '#94a3b8',
+    fontSize: 12,
     fontWeight: 'bold',
     width: 20,
     textAlign: 'right',
@@ -983,7 +985,7 @@ const styles = StyleSheet.create({
   },
   legendText: {
     color: '#94a3b8',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   likertRow: {
@@ -1032,7 +1034,7 @@ const styles = StyleSheet.create({
   },
   segmentText: {
     color: 'white',
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: '900',
     opacity: 0.9,
   },
@@ -1059,7 +1061,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   noFeedback: {
-    color: '#475569',
+    color: '#94a3b8',
     textAlign: 'center',
     fontStyle: 'italic',
     padding: 20,
@@ -1102,7 +1104,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   respMeta: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 12,
   },
   emptyState: {
@@ -1113,7 +1115,7 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   emptyText: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 16,
     textAlign: 'center',
   },
@@ -1157,7 +1159,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   modalEmail: {
-    color: '#64748b',
+    color: '#94a3b8',
     fontSize: 13,
   },
   modalDivider: {

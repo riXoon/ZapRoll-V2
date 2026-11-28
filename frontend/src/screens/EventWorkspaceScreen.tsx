@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { Calendar, Check, ChevronRight, Plus, Search } from 'lucide-react-native';
 import { Button, Input } from '../components/ui';
-import { calendarDay, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
+import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
 import { type SelectedEvent, useEventSelection } from '../lib/eventSelection';
 import { styles } from '../components/eventSettingsStyles';
 import { eventLayout } from '../components/eventLayout';
@@ -16,12 +16,16 @@ export default function EventWorkspaceScreen({ navigation }: any) {
   const compact = width < 350 || fontScale > 1.4;
   const { top } = useSafeAreaInsets();
   const { selectedEvent, selectEvent } = useEventSelection();
-  const [events, setEvents] = useState<SelectedEvent[]>([]);
+  const cachedEvents = getCachedWorkspace?.<SelectedEvent[]>('') ?? [];
+  const [events, setEvents] = useState<SelectedEvent[]>(cachedEvents);
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
   const [archived, setArchived] = useState(false);
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState<{ id: string; name: string; date: Date | null } | null>(null);
   const [datePicker, setDatePicker] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedEvents.length === 0);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [revision, setRevision] = useState(0);
   const [listError, setListError] = useState('');
@@ -30,12 +34,12 @@ export default function EventWorkspaceScreen({ navigation }: any) {
 
   useFocusEffect(useCallback(() => {
     let current = true;
-    setLoading(true);
+    if (eventsRef.current.length === 0) setLoading(true);
     setListError('');
     workspaceRequest<SelectedEvent[]>()
       .then(rows => { if (current) { setEvents(rows); } })
       .catch(cause => { if (current) setListError(cause instanceof Error ? cause.message : 'Could not load events.'); })
-      .finally(() => { if (current) setLoading(false); });
+      .finally(() => { if (current) { setLoading(false); setRefreshing(false); } });
     return () => { current = false; };
   }, [revision]));
 
@@ -63,7 +67,10 @@ export default function EventWorkspaceScreen({ navigation }: any) {
   const search = query.trim().toLowerCase();
   const visibleEvents = matchingEvents.filter(event => event.name.toLowerCase().includes(search))
     .sort((left, right) => Number(right.id === selectedEvent?.id) - Number(left.id === selectedEvent?.id));
-  const refresh = () => setRevision(value => value + 1);
+  const refresh = () => {
+    if (eventsRef.current.length > 0) setRefreshing(true);
+    setRevision(value => value + 1);
+  };
 
   const openEvent = (event: SelectedEvent) => {
     selectEvent(event);
@@ -74,7 +81,7 @@ export default function EventWorkspaceScreen({ navigation }: any) {
 
   return <View style={[styles.container, { paddingTop: top }]}>
     <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-      refreshControl={draft ? undefined : <RefreshControl refreshing={loading && !!events.length} onRefresh={refresh} tintColor="#a9caff" />}
+      refreshControl={draft ? undefined : <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#a9caff" />}
       contentContainerStyle={[eventLayout.frame, ui.page]}>
       <View style={ui.header}>
         <View style={ui.copy}>

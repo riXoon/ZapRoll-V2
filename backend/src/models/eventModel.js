@@ -1,4 +1,49 @@
 const supabase = require('../config/supabase');
+const legacyDb = () => supabase.schema('legacy');
+
+const hydrateLegacyEvents = async (events) => {
+  if (!events || events.length === 0) return [];
+  const eventIds = events.map(e => e.id);
+
+  const [quotasRes, regsRes, attRes, sessionsRes, postEventRes] = await Promise.all([
+    legacyDb().from('event_quotas').select('*, registrations(count)').in('event_id', eventIds),
+    legacyDb().from('registrations').select('event_id, reg_type, metadata').in('event_id', eventIds),
+    legacyDb().from('attendance').select('*, registrations!participant_id(quota_id, reg_type, metadata)').in('event_id', eventIds),
+    legacyDb().from('sessions').select('*').in('event_id', eventIds),
+    legacyDb().from('post_event_settings').select('*').in('event_id', eventIds),
+  ]);
+
+  if (quotasRes.error) throw quotasRes.error;
+  if (regsRes.error) throw regsRes.error;
+  if (attRes.error) throw attRes.error;
+  if (sessionsRes.error) throw sessionsRes.error;
+  if (postEventRes.error) throw postEventRes.error;
+
+  const byEvent = (rows) => {
+    const map = new Map();
+    for (const row of rows || []) {
+      const list = map.get(row.event_id) || [];
+      list.push(row);
+      map.set(row.event_id, list);
+    }
+    return map;
+  };
+
+  const quotasMap = byEvent(quotasRes.data);
+  const regsMap = byEvent(regsRes.data);
+  const attMap = byEvent(attRes.data);
+  const sessionsMap = byEvent(sessionsRes.data);
+  const postEventMap = byEvent(postEventRes.data);
+
+  return events.map(event => ({
+    ...event,
+    event_quotas: quotasMap.get(event.id) || [],
+    registrations_list: regsMap.get(event.id) || [],
+    attendance: attMap.get(event.id) || [],
+    sessions: sessionsMap.get(event.id) || [],
+    post_event_settings: postEventMap.get(event.id) || [],
+  }));
+};
 
 const hasStudentRole = (studentRole, targetRole) => {
   if (!studentRole) return false;
@@ -74,7 +119,7 @@ const checkAllEventDeadlines = async () => {
     }
 
     // 2. Set is_open to false for all quotas associated with the expired events
-    const { error: quotaError } = await supabase
+    const { error: quotaError } = await legacyDb()
       .from('event_quotas')
       .update({ is_open: false })
       .in('event_id', expiredEventIds);
@@ -95,53 +140,15 @@ const checkAllEventDeadlines = async () => {
 
 const getAllEvents = async (adminId) => {
   await checkAllEventDeadlines();
-  // Fetch events with their quotas and stats
-    const { data, error } = await supabase
-      .from('events')
-      .select(`
-        *,
-        event_quotas(*, registrations(count)),
-        registrations_list:registrations(reg_type, metadata),
-        attendance(*, registrations!participant_id(quota_id, reg_type, metadata)),
-        sessions(*),
-        post_event_settings(*)
-      `)
-      .eq('event_mode', 'legacy')
-      .order('event_date', { ascending: false });
+  // Fetch legacy events from public and hydrate child tables from legacy schema
+  const { data: rawEvents, error } = await supabase
+    .from('events')
+    .select('*')
+    .eq('event_mode', 'legacy')
+    .order('event_date', { ascending: false });
 
-    if (error) {
-      if (error.code === 'PGRST204' || error.code === '42P01') {
-        // Attendance table might not exist yet, fallback to fetching without it
-        const { data: fallbackData, error: fallbackError } = await supabase
-          .from('events')
-          .select(`
-            *,
-            event_quotas(*, registrations(count)),
-            registrations(count),
-            post_event_settings(*)
-          `)
-          .eq('event_mode', 'legacy')
-          .order('event_date', { ascending: false });
-        
-        if (fallbackError) throw fallbackError;
-        return fallbackData.map(event => ({
-          ...event,
-          student_am_count: 0,
-          student_pm_count: 0,
-          employee_reg_count: 0,
-          event_quotas: (event.event_quotas || []).map(q => ({
-            ...q,
-            used_capacity: q.registrations[0]?.count || 0
-          })),
-          stats: {
-            total_registrations: event.registrations[0]?.count || 0,
-            total_attended: 0,
-            total_pending: event.registrations[0]?.count || 0
-          }
-        }));
-      }
-      throw error;
-    }
+  if (error) throw error;
+  const data = await hydrateLegacyEvents(rawEvents || []);
   
   // Post-process to flatten stats and counts
   return data.map(event => {
@@ -204,58 +211,22 @@ const getAllEvents = async (adminId) => {
 
 const getEventById = async (eventId, adminId) => {
   await checkAllEventDeadlines();
-  const { data, error } = await supabase
+  const { data: rawEvent, error } = await supabase
     .from('events')
-    .select(`
-      *,
-      event_quotas(*, registrations(count)),
-      registrations_list:registrations(reg_type, metadata),
-      sessions(*),
-      post_event_settings(*),
-      attendance(*, registrations!participant_id(quota_id, reg_type, metadata))
-    `)
+    .select('*')
     .eq('id', eventId)
     .eq('event_mode', 'legacy')
     .single();
 
   if (error) {
     if (error.code === 'PGRST116') return null;
-    if (error.code === 'PGRST204' || error.code === '42P01') {
-      // Fallback for missing attendance table
-      const { data: fallbackData, error: fallbackError } = await supabase
-        .from('events')
-        .select(`
-          *,
-          event_quotas(*, registrations(count)),
-          registrations(count),
-          sessions(*),
-          post_event_settings(*)
-        `)
-        .eq('id', eventId)
-        .single();
-      
-      if (fallbackError) throw fallbackError;
-      return {
-        ...fallbackData,
-        student_am_count: 0,
-        student_pm_count: 0,
-        employee_reg_count: 0,
-        event_quotas: (fallbackData.event_quotas || []).map(q => ({
-          ...q,
-          used_capacity: q.registrations[0]?.count || 0
-        })),
-        stats: {
-          total_registrations: fallbackData.registrations[0]?.count || 0,
-          total_attended: 0,
-          total_pending: fallbackData.registrations[0]?.count || 0
-        }
-      };
-    }
     throw error;
   }
+
+  const [data] = await hydrateLegacyEvents([rawEvent]);
   
   // Fetch separate counts for colloquium and poster presenters
-  const { data: roleData, error: roleError } = await supabase
+  const { data: roleData, error: roleError } = await legacyDb()
     .from('registrations')
     .select('metadata->>studentRole, reg_type, id')
     .eq('event_id', eventId)
@@ -267,7 +238,7 @@ const getEventById = async (eventId, adminId) => {
   const colParticipantCount = roleRegs.filter(r => hasStudentRole(r.studentRole, 'Colloquium Participant')).length;
 
   // Fetch attendance for these roles
-  const { data: attendanceData } = await supabase
+  const { data: attendanceData } = await legacyDb()
     .from('attendance')
     .select('registration_id, poster_scanned_at, registrations!inner(metadata->>studentRole, metadata->>yearLevel)')
     .eq('event_id', eventId)
@@ -345,7 +316,7 @@ const createEvent = async (eventData, adminId, quotas = []) => {
       event_id: event.id
     }));
     
-    const { error: quotaError } = await supabase
+    const { error: quotaError } = await legacyDb()
       .from('event_quotas')
       .insert(quotaData);
       
@@ -379,7 +350,7 @@ const updateEvent = async (eventId, eventData, adminId, quotas = []) => {
 
   // 1.1 Sync pre_reg_open status to all quotas if it was changed
   if (eventData.pre_reg_open !== undefined) {
-    await supabase
+    await legacyDb()
       .from('event_quotas')
       .update({ is_open: eventData.pre_reg_open })
       .eq('event_id', eventId);
@@ -392,7 +363,7 @@ const updateEvent = async (eventId, eventData, adminId, quotas = []) => {
       .map(q => q.id);
 
     // 2. Delete quotas that were removed from the UI
-    const deleteQuery = supabase
+    const deleteQuery = legacyDb()
       .from('event_quotas')
       .delete()
       .eq('event_id', eventId);
@@ -416,7 +387,7 @@ const updateEvent = async (eventId, eventData, adminId, quotas = []) => {
       return data;
     });
     
-    const { error: upsertError } = await supabase
+    const { error: upsertError } = await legacyDb()
       .from('event_quotas')
       .upsert(quotaData, { onConflict: 'id' });
       
@@ -456,7 +427,7 @@ const updateRegistrationSettings = async (eventId, adminId, settings) => {
 
     if (hasChange) {
       if (s.name) sessionUpdate.name = s.name;
-      const { error } = await supabase
+      const { error } = await legacyDb()
         .from('sessions')
         .upsert(sessionUpdate, { onConflict: 'event_id,session_type' });
       
@@ -488,7 +459,7 @@ const updateRegistrationSettings = async (eventId, adminId, settings) => {
     }
 
     if (hasChange) {
-      const { error } = await supabase
+      const { error } = await legacyDb()
         .from('post_event_settings')
         .upsert(postUpdate, { onConflict: 'event_id,session_type' });
       
@@ -518,7 +489,7 @@ const updateSessionStatus = async (eventId, sessionType, isOpen) => {
   // We use upsert with onConflict to either insert a new status or update the existing one
   // Crucially, by only providing event_id, session_type, and is_open, 
   // we avoid overwriting registration_link if it already exists.
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from(table)
     .upsert(updateData, { 
       onConflict: 'event_id,session_type' 
@@ -551,7 +522,7 @@ const recordAttendance = async (eventId, participantId, sessionType, force = fal
   if (!force) {
 
   // Check if session is open
-  const { data: session, error: sessionError } = await supabase
+  const { data: session, error: sessionError } = await legacyDb()
     .from('sessions')
     .select('is_open')
     .eq('event_id', eventId)
@@ -569,7 +540,7 @@ const recordAttendance = async (eventId, participantId, sessionType, force = fal
   }
 
   // Record attendance using UPSERT
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from('attendance')
     .upsert({ 
       event_id: eventId, 
@@ -593,7 +564,7 @@ const findAndAttend = async (eventId, searchCriteria, sessionType, force = false
   const { externalId, fullName } = searchCriteria;
   
   // 1. Find the registration
-  let query = supabase
+  let query = legacyDb()
     .from('registrations')
     .select('id, full_name, external_id')
     .eq('event_id', eventId);
@@ -628,7 +599,7 @@ const registerWalkin = async (eventId, adminId, walkinData) => {
   const { fullName, email, quotaId, sessionType, externalId, metadata } = walkinData;
 
   // 0. Check if registration is open (Check the specific quota)
-  const { data: quota, error: quotaError } = await supabase
+  const { data: quota, error: quotaError } = await legacyDb()
     .from('event_quotas')
     .select('is_open, name')
     .eq('id', quotaId)
@@ -655,7 +626,7 @@ const registerWalkin = async (eventId, adminId, walkinData) => {
     status: 'registered'
   };
 
-  const { data: registration, error: regError } = await supabase
+  const { data: registration, error: regError } = await legacyDb()
     .from('registrations')
     .upsert(insertData, { 
       onConflict: externalId ? 'event_id,external_id' : 'id' 
@@ -687,7 +658,7 @@ const requireOpenLegacyEvent = async eventId => {
 };
 
 const getEvaluationTemplate = async (eventId, sessionType = 'am-eval') => {
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from('evaluation_templates')
     .select('*')
     .eq('event_id', eventId)
@@ -701,7 +672,7 @@ const getEvaluationTemplate = async (eventId, sessionType = 'am-eval') => {
 const saveEvaluationTemplate = async (eventId, templateData) => {
   const { title, questions, is_active, session_type } = templateData;
   
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from('evaluation_templates')
     .upsert({
       event_id: eventId,
@@ -723,7 +694,7 @@ const saveEvaluationResponse = async (eventId, responseData) => {
   const { registration_id, session_id, responses, session_type } = responseData;
   
   // 1. Get the template_id for this event and session type
-  const { data: template, error: tError } = await supabase
+  const { data: template, error: tError } = await legacyDb()
     .from('evaluation_templates')
     .select('id')
     .eq('event_id', eventId)
@@ -733,7 +704,7 @@ const saveEvaluationResponse = async (eventId, responseData) => {
   if (tError) throw new Error('Evaluation template not found for this event');
 
   // 2. Insert the response
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from('evaluation_responses')
     .insert({
       template_id: template.id,
@@ -750,7 +721,7 @@ const saveEvaluationResponse = async (eventId, responseData) => {
 
 const getEvaluationResponses = async (eventId, sessionType = 'am-eval') => {
   // 1. Get the template_id for this event and session type
-  const { data: template, error: tError } = await supabase
+  const { data: template, error: tError } = await legacyDb()
     .from('evaluation_templates')
     .select('id')
     .eq('event_id', eventId)
@@ -763,7 +734,7 @@ const getEvaluationResponses = async (eventId, sessionType = 'am-eval') => {
   }
 
   // 2. Fetch responses joined with registration data
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from('evaluation_responses')
     .select(`
       *,
@@ -776,7 +747,7 @@ const getEvaluationResponses = async (eventId, sessionType = 'am-eval') => {
 };
 
 const getCertificateWhitelist = async (eventId) => {
-  const { data, error } = await supabase
+  const { data, error } = await legacyDb()
     .from('v_certificate_eligibility')
     .select('*')
     .eq('event_id', eventId)
@@ -806,7 +777,7 @@ const getCertificateWhitelist = async (eventId) => {
 
 const getPosterClearanceWhitelist = async (eventId) => {
   // First attempt to query v_poster_clearance_eligibility view as defined by the user
-  let { data, error } = await supabase
+  let { data, error } = await legacyDb()
     .from('v_poster_clearance_eligibility')
     .select('*')
     .eq('event_id', eventId)
@@ -814,7 +785,7 @@ const getPosterClearanceWhitelist = async (eventId) => {
 
   // If table/view does not exist, fall back to v_poster_clearance_whitelist
   if (error && (error.code === '42P01' || error.message?.includes('Could not find the table') || error.code === 'PGRST204')) {
-    const fallback = await supabase
+    const fallback = await legacyDb()
       .from('v_poster_clearance_whitelist')
       .select('*')
       .eq('event_id', eventId)

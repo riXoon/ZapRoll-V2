@@ -59,6 +59,7 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
   const [events, setEvents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
   // Feedback Modal State
   const [feedbackVisible, setFeedbackVisible] = useState(false);
@@ -116,6 +117,7 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
               pmCapacityFill: cached.stats?.pmCapacityFill || 0
             });
             setEvalStats(cached.evalStats || { total: 0, amTotal: 0, pmTotal: 0, avgRating: 0 });
+            setUpdatedAt(new Date(cached.timestamp));
             setLoading(false);
             setRefreshing(false);
             return;
@@ -183,9 +185,11 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
             pmOccupied,
             pmCapacityFill: Math.round((pmOccupied / capacity) * 100)
           });
+          setUpdatedAt(new Date());
 
           // Fetch Evaluation Stats
           const { data: evalData, error: evalError } = await supabase
+            .schema('legacy')
             .from('v_evaluation_analytics')
             .select('*')
             .eq('event_id', fetchedEvents[0].id);
@@ -372,15 +376,25 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
         ) : (
           <>
             {/* Quick Stats Grid */}
-            <Text accessibilityRole="header" style={[eventLayout.sectionTitle, styles.statsTitle]}>Event totals</Text>
+            <View style={styles.statsHeaderRow}>
+              <Text accessibilityRole="header" style={eventLayout.sectionTitle}>Event totals</Text>
+              {updatedAt && (
+                <Text style={styles.updatedText}>
+                  Updated {updatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                </Text>
+              )}
+            </View>
             <Animated.View entering={FadeInDown.delay(100)} style={[styles.statsContainer, stackStats && styles.stacked]}>
               <View style={[eventLayout.panel, styles.statCard]}>
                 <View style={[styles.statIconBox, { backgroundColor: palette.emerald.surface }]}>
                   <Users color={palette.emerald.ink} size={18} />
                 </View>
                 <View>
-                  <Text style={styles.statValue}>{stats.totalPreReg}</Text>
+                  <Text style={styles.statValue}>{stats.totalPreReg.toLocaleString()}</Text>
                   <Text style={styles.statLabel}>Pre-registered</Text>
+                  {stats.venueCapacity > 0 && (
+                    <Text style={styles.statSub}>{stats.capacityFill}% of {stats.venueCapacity.toLocaleString()} cap</Text>
+                  )}
                 </View>
               </View>
 
@@ -389,8 +403,11 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
                   <UserCheck color={palette.amber.ink} size={18} />
                 </View>
                 <View>
-                  <Text style={styles.statValue}>{stats.checkedIn}</Text>
+                  <Text style={styles.statValue}>{stats.checkedIn.toLocaleString()}</Text>
                   <Text style={styles.statLabel}>Attendance</Text>
+                  {stats.totalPreReg > 0 && (
+                    <Text style={styles.statSub}>{Math.round((stats.checkedIn / stats.totalPreReg) * 100)}% of pre-reg</Text>
+                  )}
                 </View>
               </View>
             </Animated.View>
@@ -441,12 +458,12 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
             <View style={styles.progressSection}>
               <View style={styles.progressHeader}>
                 <Text style={styles.progressLabel}>Morning session</Text>
-                <Text style={styles.progressPercent}>{stats.amCapacityFill}%</Text>
+                <Text style={[styles.progressPercent, { color: stats.amCapacityFill >= 95 ? palette.rose.ink : stats.amCapacityFill >= 80 ? palette.amber.ink : palette.blue.ink }]}>{stats.amCapacityFill}%</Text>
               </View>
               <View style={styles.progressBarBg}>
-                <View style={[styles.progressBarFill, { width: `${stats.amCapacityFill}%` }]} />
+                <View style={[styles.progressBarFill, { width: `${Math.min(100, stats.amCapacityFill)}%`, backgroundColor: stats.amCapacityFill >= 95 ? palette.rose.ink : stats.amCapacityFill >= 80 ? palette.amber.ink : palette.blue.edge }]} />
               </View>
-              <Text style={styles.progressSubtext}>{stats.amOccupied} / {stats.venueCapacity} slots occupied</Text>
+              <Text style={styles.progressSubtext}>{stats.amOccupied.toLocaleString()} / {stats.venueCapacity.toLocaleString()} slots occupied</Text>
             </View>
 
             <View style={styles.divider} />
@@ -455,12 +472,12 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
             <View style={styles.progressSection}>
               <View style={styles.progressHeader}>
                 <Text style={styles.progressLabel}>Afternoon session</Text>
-                <Text style={[styles.progressPercent, { color: '#8b5cf6' }]}>{stats.pmCapacityFill}%</Text>
+                <Text style={[styles.progressPercent, { color: stats.pmCapacityFill >= 95 ? palette.rose.ink : stats.pmCapacityFill >= 80 ? palette.amber.ink : palette.violet.ink }]}>{stats.pmCapacityFill}%</Text>
               </View>
               <View style={styles.progressBarBg}>
-                <View style={[styles.progressBarFill, { width: `${stats.pmCapacityFill}%`, backgroundColor: '#8b5cf6' }]} />
+                <View style={[styles.progressBarFill, { width: `${Math.min(100, stats.pmCapacityFill)}%`, backgroundColor: stats.pmCapacityFill >= 95 ? palette.rose.ink : stats.pmCapacityFill >= 80 ? palette.amber.ink : palette.violet.edge }]} />
               </View>
-              <Text style={styles.progressSubtext}>{stats.pmOccupied} / {stats.venueCapacity} slots occupied</Text>
+              <Text style={styles.progressSubtext}>{stats.pmOccupied.toLocaleString()} / {stats.venueCapacity.toLocaleString()} slots occupied</Text>
             </View>
 
           </View>
@@ -541,6 +558,18 @@ const styles = StyleSheet.create({
   },
   bannerSpacing: { marginBottom: 24 },
   changeEvent: { minHeight: 48, marginVertical: -8, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4 },
+  statsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  updatedText: {
+    color: palette.muted,
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
   statsTitle: { marginBottom: 12 },
   stacked: { flexDirection: 'column' },
   statsContainer: {
@@ -571,6 +600,13 @@ const styles = StyleSheet.create({
     color: palette.secondary,
     fontSize: 14,
     marginTop: 4,
+  },
+  statSub: {
+    color: palette.muted,
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
   },
   analyticsSection: {
     marginBottom: verticalScale(32),
@@ -615,6 +651,7 @@ const styles = StyleSheet.create({
     color: '#3b82f6',
     fontSize: moderateScale(15),
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   progressBarBg: {
     height: verticalScale(8),
@@ -629,8 +666,9 @@ const styles = StyleSheet.create({
     borderRadius: moderateScale(4),
   },
   progressSubtext: {
-    color: palette.secondary,
+    color: palette.muted,
     fontSize: moderateScale(12),
+    fontVariant: ['tabular-nums'],
   },
   divider: {
     height: 1,
@@ -665,13 +703,14 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   gridCardVal: {
-    color: 'white',
+    color: palette.text,
     fontSize: moderateScale(16),
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   gridCardLabel: {
-    color: '#94a3b8',
-    fontSize: moderateScale(11),
+    color: palette.muted,
+    fontSize: moderateScale(12),
     marginTop: 2,
     fontWeight: '600',
   },

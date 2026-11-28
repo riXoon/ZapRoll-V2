@@ -67,6 +67,7 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
   const [event, setEvent] = useState<any>(null);
   const [registrations, setRegistrations] = useState<any[]>([]);
   const [recentScans, setRecentScans] = useState<any[]>([]);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
   // Feedback Modal State
   const [feedbackVisible, setFeedbackVisible] = useState(false);
@@ -104,6 +105,7 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
 
         // 2. Fetch ALL registrations for this event to calculate breakdowns
         const { data: regs, error: regError } = await supabase
+          .schema('legacy')
           .from('registrations')
           .select('*, quota:event_quotas(name)')
           .eq('event_id', activeEvent.id);
@@ -113,6 +115,7 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
 
         // 3. Fetch Recent Scans (Join with registrations)
         const { data: scans, error: scanError } = await supabase
+          .schema('legacy')
           .from('attendance')
           .select(`
             id, 
@@ -141,6 +144,7 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
           };
         });        
         setRecentScans(formattedScans);
+        setUpdatedAt(new Date());
       }
     } catch (error) {
       console.error('Analytics Fetch Error:', error);
@@ -268,50 +272,30 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
   };
 
   const filteredStats = getFilteredStats();
-
-  const handleExport = (format: string) => {
-    showAlert(
-      "Exporting Data",
-      `Your ${activeCategory} analytics report is being generated as ${format}.`,
-      "info"
-    );
-  };
-
-  const handleLogout = async () => {
-    showAlert(
-      'Sign Out',
-      'Are you sure you want to sign out?',
-      'confirm',
-      async () => {
-        const { error } = await supabase.auth.signOut();
-        if (error) showAlert('Error', error.message, 'error');
-      }
-    );
-  };
+  const totalRegistered = registrations.length;
+  const totalAttended = registrations.filter(r => r.status === 'attended').length;
+  const overallTurnout = totalRegistered > 0 ? Math.round((totalAttended / totalRegistered) * 100) : 0;
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       {/* Header */}
       <View style={[eventLayout.frame, styles.header]}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-          <TouchableOpacity 
-            onPress={() => navigation.goBack()} 
-            style={[eventLayout.iconButton, { marginRight: 10 }]}
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-          >
-            <ChevronLeft color="white" size={24} />
-          </TouchableOpacity>
-          <View style={{ flex: 1 }}>
-            <Text accessibilityRole="header" style={eventLayout.title}>Analytics</Text>
-            <Text style={eventLayout.body} numberOfLines={2}>{selectedEvent?.name ?? event?.name ?? 'Drill-down Reports'}</Text>
-          </View>
+        <View style={{ flex: 1 }}>
+          <Text accessibilityRole="header" style={eventLayout.title}>Analytics</Text>
+          <Text style={styles.headerSub} numberOfLines={1}>
+            {selectedEvent?.name ?? event?.name ?? 'Event reports'}
+            {updatedAt ? ` · Updated ${updatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}
+          </Text>
         </View>
-        <View style={[styles.headerActions, isExtraSmall && { gap: 8 }]}>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Sign out" onPress={handleLogout} style={eventLayout.iconButton}>
-            <LogOut color={palette.secondary} size={19} />
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Live turnout"
+          onPress={() => navigation.navigate('TurnoutDashboard', { eventId: selectedEvent?.id ?? event?.id })}
+          style={styles.turnoutBtn}
+        >
+          <Activity color={palette.emerald.ink} size={16} />
+          <Text style={styles.turnoutBtnText}>Live turnout</Text>
+        </TouchableOpacity>
       </View>
 
       <ScrollView 
@@ -340,6 +324,24 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
           </Animated.View>
         ) : (
           <>
+            {/* Overall Turnout Funnel Strip */}
+            <View style={styles.funnelCard}>
+              <View style={styles.funnelCell}>
+                <Text style={styles.funnelValue}>{totalRegistered.toLocaleString()}</Text>
+                <Text style={styles.funnelLabel}>Registered</Text>
+              </View>
+              <View style={styles.funnelDivider} />
+              <View style={styles.funnelCell}>
+                <Text style={[styles.funnelValue, { color: palette.emerald.ink }]}>{totalAttended.toLocaleString()}</Text>
+                <Text style={styles.funnelLabel}>Checked-in</Text>
+              </View>
+              <View style={styles.funnelDivider} />
+              <View style={styles.funnelCell}>
+                <Text style={[styles.funnelValue, { color: palette.blue.ink }]}>{overallTurnout}%</Text>
+                <Text style={styles.funnelLabel}>Turnout</Text>
+              </View>
+            </View>
+
             {/* Category Switcher */}
         <View accessibilityRole="tablist" style={styles.categoryBar}>
           <TouchableOpacity 
@@ -388,20 +390,28 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
         {/* Breakdown Chart */}
         <Animated.View layout={Layout.springify()} entering={FadeInDown.delay(100)} style={[styles.chartCard, isSmallScreen && { padding: 16 }]}>
           <View style={styles.chartHeader}>
-            <Text style={[styles.chartTitle, isSmallScreen && { fontSize: 16 }]}>
-              {`${activeCategory} ${selectedYear === '4th Year' ? 'Roles' : 'Breakdown'}`}
-            </Text>
-            <Text style={styles.chartSubTitle}>
-              by {activeCategory === 'Student'
-                ? (selectedYear === '4th Year' ? 'Student Role' : 'Year Level') 
-                : 'Department'}
-            </Text>
+            <View style={styles.chartHeaderTop}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.chartTitle, isSmallScreen && { fontSize: 16 }]}>
+                  {`${activeCategory} ${selectedYear === '4th Year' ? 'Roles' : 'Breakdown'}`}
+                </Text>
+                <Text style={styles.chartSubTitle}>
+                  by {activeCategory === 'Student'
+                    ? (selectedYear === '4th Year' ? 'Student Role' : 'Year Level') 
+                    : 'Department'}
+                </Text>
+              </View>
+              <View style={styles.filteredBadge}>
+                <Text style={styles.filteredBadgeVal}>{filteredStats.total.toLocaleString()}</Text>
+                <Text style={styles.filteredBadgeSub}>{filteredStats.participation}% in</Text>
+              </View>
+            </View>
           </View>
           
           <View style={styles.barChartContainer}>
             {(activeCategory === 'Student' ? studentBreakdown : employeeBreakdown).map((item, idx) => (
               <View key={item.label} style={styles.chartRow}>
-                <Text style={styles.barLabel}>{item.label}</Text>
+                <Text style={styles.barLabel} numberOfLines={1}>{item.label}</Text>
                 <View style={styles.barBg}>
                   <Animated.View 
                     entering={FadeInRight.delay(200 + idx * 50)}
@@ -416,44 +426,20 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
           </View>
         </Animated.View>
 
-        {/* Stats Summary Cards */}
-        <View style={[styles.summaryRow, isExtraSmall && { flexDirection: 'column' }]}>
-          <View style={[styles.summaryCard, isSmallScreen && { padding: 16 }]}>
-            <Text style={[styles.summaryLabel, isSmallScreen && { fontSize: 11 }]}>
-              {activeCategory === 'Student' && selectedYear !== 'All' ? selectedYear :
-               activeCategory === 'Employee' && selectedDept !== 'All' ? selectedDept : 
-               `Total ${activeCategory}s`}
-            </Text>
-            <Text style={[styles.summaryValue, isSmallScreen && { fontSize: 24 }]}>{filteredStats.total}</Text>
-            <View style={styles.trendUp}>
-              <Activity color="#3b82f6" size={12} />
-              <Text style={[styles.trendText, { color: '#3b82f6' }]}>Filtered view</Text>
-            </View>
-          </View>
-          <View style={[styles.summaryCard, isSmallScreen && { padding: 16 }]}>
-            <Text style={[styles.summaryLabel, isSmallScreen && { fontSize: 11 }]}>Participation</Text>
-            <Text style={[styles.summaryValue, isSmallScreen && { fontSize: 24 }]}>{`${filteredStats.participation}%`}</Text>
-            <View style={styles.trendUp}>
-              <ArrowUpRight color="#10b981" size={12} />
-              <Text style={styles.trendText}>Filtered view</Text>
-            </View>
-          </View>
-        </View>
-
         {/* Evaluation Insights Card */}
         <Animated.View entering={FadeInDown.delay(150)} style={styles.evaluationCard}>
           <View style={styles.evalIconContainer}>
-            <Activity color="#8b5cf6" size={24} />
+            <Activity color={palette.violet.ink} size={22} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.evalTitle}>Evaluation insights</Text>
-            <Text style={styles.evalSub}>Sentiment analysis and feedback summary</Text>
+            <Text style={styles.evalSub}>Ratings, Likert scores, and comments</Text>
           </View>
           <TouchableOpacity 
             onPress={() => navigation.navigate('EvaluationAnalytics', { eventId: selectedEvent?.id })}
             style={styles.evalGoBtn}
           >
-            <Text style={styles.evalGoText}>View feedback</Text>
+            <Text style={styles.evalGoText}>Open</Text>
             <ChevronRight color="white" size={16} />
           </TouchableOpacity>
         </Animated.View>
@@ -466,27 +452,26 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
               onPress={() => navigation.navigate('ParticipantList', { eventId: selectedEvent?.id })}
               style={styles.viewDetailsBtn}
             >
-              <Text style={styles.viewAll}>View Full List</Text>
-              <ChevronRight color="#3b82f6" size={16} />
+              <Text style={styles.viewAll}>Full list</Text>
+              <ChevronRight color={palette.blue.ink} size={16} />
             </TouchableOpacity>
           </View>
 
-          {recentScans.map((scan) => (
-            <View key={scan.id} style={[styles.feedItem, isSmallScreen && { padding: 12 }]}>
-              <View style={[styles.feedItemLeft, { flex: 1 }]}>
-                <View style={[styles.avatar, isSmallScreen && { width: 36, height: 36 }]}>
-                  <Text style={[styles.avatarText, isSmallScreen && { fontSize: 16 }]}>{scan.name[0]}</Text>
+          <View style={[eventLayout.panel, styles.feedPanel]}>
+            {recentScans.length > 0 ? recentScans.map((scan, index) => (
+              <View key={scan.id} style={[styles.feedRow, index > 0 && styles.feedRowDivider]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.feedName} numberOfLines={1}>{scan.name}</Text>
+                  <Text style={styles.feedRole}>{scan.role} · {scan.time}</Text>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.feedName, isSmallScreen && { fontSize: 14 }]} numberOfLines={1}>{scan.name}</Text>
-                  <Text style={[styles.feedRole, isSmallScreen && { fontSize: 11 }]}>{scan.role} • {scan.time}</Text>
+                <View style={styles.statusBadge}>
+                  <Text style={styles.statusText}>{scan.status}</Text>
                 </View>
               </View>
-              <View style={[styles.statusBadge, isSmallScreen && { paddingHorizontal: 8, paddingVertical: 4 }]}>
-                <Text style={[styles.statusText, isSmallScreen && { fontSize: 10 }]}>{scan.status}</Text>
-              </View>
-            </View>
-          ))}
+            )) : (
+              <Text style={styles.emptyFeedText}>No check-ins recorded yet.</Text>
+            )}
+          </View>
         </Animated.View>
 
 
@@ -515,11 +500,64 @@ const styles = StyleSheet.create({
   },
   header: {
     paddingTop: 14,
-    paddingBottom: 18,
+    paddingBottom: 16,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 8,
+    gap: 12,
+  },
+  headerSub: {
+    color: palette.muted,
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  turnoutBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: palette.emerald.surface,
+    borderWidth: 1,
+    borderColor: palette.emerald.edge,
+  },
+  turnoutBtnText: {
+    color: palette.emerald.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  funnelCard: {
+    ...eventLayout.panel,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    marginBottom: 16,
+  },
+  funnelCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 3,
+  },
+  funnelValue: {
+    color: palette.text,
+    fontSize: 22,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  funnelLabel: {
+    color: palette.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  funnelDivider: {
+    width: 1,
+    height: 30,
+    backgroundColor: palette.edge,
   },
   headerActions: {
     flexDirection: 'row',
@@ -598,7 +636,55 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   chartHeader: {
-    marginBottom: 24,
+    marginBottom: 18,
+  },
+  chartHeaderTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  filteredBadge: {
+    alignItems: 'flex-end',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: palette.canvas,
+    borderWidth: 1,
+    borderColor: palette.edge,
+  },
+  filteredBadgeVal: {
+    color: palette.text,
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  filteredBadgeSub: {
+    color: palette.emerald.ink,
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  feedPanel: {
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+  },
+  feedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 12,
+  },
+  feedRowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.edge,
+  },
+  emptyFeedText: {
+    color: palette.muted,
+    fontSize: 14,
+    paddingVertical: 16,
+    textAlign: 'center',
   },
   chartTitle: {
     color: 'white',
@@ -642,6 +728,7 @@ const styles = StyleSheet.create({
     width: '28%',
     fontWeight: 'bold',
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   summaryRow: {
     flexDirection: 'row',
@@ -664,6 +751,7 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: 'bold',
     marginBottom: 8,
+    fontVariant: ['tabular-nums'],
   },
   trendUp: {
     flexDirection: 'row',
@@ -672,7 +760,7 @@ const styles = StyleSheet.create({
   },
   trendText: {
     color: '#10b981',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
   },
   evaluationCard: {
@@ -699,7 +787,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   evalSub: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
     marginTop: 2,
   },
@@ -776,7 +864,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   feedRole: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
   },
   statusBadge: {

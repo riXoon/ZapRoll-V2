@@ -29,7 +29,7 @@ export const styles = StyleSheet.create({
   },
   usageStats: {
     fontSize: 12,
-    color: '#64748b',
+    color: palette.muted,
     marginTop: 6,
   },
   analyticsShortcut: {
@@ -57,11 +57,12 @@ export const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: 'bold',
     color: 'white',
+    fontVariant: ['tabular-nums'],
   },
   previewLabel: {
-    fontSize: 9,
+    fontSize: 12,
     fontWeight: 'bold',
-    color: '#64748b',
+    color: palette.muted,
     marginTop: 4,
     letterSpacing: 0.5,
     textTransform: 'uppercase',
@@ -97,17 +98,18 @@ export const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: 'bold',
     color: 'white',
+    fontVariant: ['tabular-nums'],
   },
   turnoutStatLabel: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: 'bold',
-    color: '#64748b',
+    color: palette.muted,
     marginTop: 4,
     letterSpacing: 0.5,
   },
   helperText: {
     fontSize: 12,
-    color: '#64748b',
+    color: palette.muted,
     marginBottom: 8,
     fontStyle: 'italic',
   },
@@ -164,12 +166,14 @@ export const styles = StyleSheet.create({
     color: 'white',
     fontSize: 14,
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   roleTurnoutPercent: {
-    fontSize: 10,
-    color: '#64748b',
+    fontSize: 12,
+    color: palette.muted,
     marginTop: 6,
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   profileButton: {
     width: 44,
@@ -242,7 +246,7 @@ export const styles = StyleSheet.create({
   sectionLabel: {
     fontSize: 12,
     fontWeight: 'bold',
-    color: '#64748b',
+    color: palette.muted,
     letterSpacing: 2,
     textTransform: 'uppercase',
     marginBottom: 16,
@@ -297,16 +301,17 @@ export const styles = StyleSheet.create({
     marginBottom: 6,
   },
   usageLabel: {
-    color: '#64748b',
-    fontSize: 10,
+    color: palette.muted,
+    fontSize: 12,
     fontWeight: 'bold',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
   usageRemaining: {
     color: '#10b981',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
   },
   progressBarBg: {
     height: 6,
@@ -322,11 +327,12 @@ export const styles = StyleSheet.create({
     borderRadius: 3,
   },
   roleUsageStats: {
-    color: '#475569',
-    fontSize: 10,
+    color: palette.muted,
+    fontSize: 12,
     marginTop: 4,
     textAlign: 'right',
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   deleteBtn: {
     width: 40,
@@ -371,7 +377,7 @@ export const styles = StyleSheet.create({
     fontSize: 16,
   },
   menuItemSubtitle: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
   },
   headerActions: {
@@ -399,7 +405,7 @@ export const styles = StyleSheet.create({
     borderRadius: 3,
   },
   statusBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 'bold',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
@@ -433,7 +439,7 @@ export const styles = StyleSheet.create({
   },
   disabledInput: {
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    color: '#475569',
+    color: palette.muted,
     borderColor: 'transparent',
   },
   controlRow: {
@@ -453,7 +459,7 @@ export const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   controlSubtitle: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
   },
   toggleBtn: {
@@ -504,22 +510,23 @@ export const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '900',
     color: 'white',
+    fontVariant: ['tabular-nums'],
   },
   overallStatsTarget: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 12,
     fontWeight: 'bold',
     textTransform: 'uppercase',
   },
   devLabel: {
-    color: '#64748b',
-    fontSize: 10,
+    color: palette.muted,
+    fontSize: 12,
     textTransform: 'uppercase',
     letterSpacing: 1,
     marginBottom: 4,
   },
   devNames: {
-    color: '#475569',
+    color: palette.muted,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -552,8 +559,8 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
   },
   summaryLabel: {
-    fontSize: 10,
-    color: '#64748b',
+    fontSize: 12,
+    color: palette.muted,
     textTransform: 'uppercase',
     letterSpacing: 1,
     fontWeight: 'bold',
@@ -563,6 +570,7 @@ export const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
     color: 'white',
+    fontVariant: ['tabular-nums'],
   },
   summaryDivider: {
     width: 1,
@@ -618,7 +626,7 @@ export const styles = StyleSheet.create({
     marginBottom: 2,
   },
   whitelistSubtitle: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 13,
   },
   modalOverlay: {
@@ -645,7 +653,7 @@ export const styles = StyleSheet.create({
   },
   modalSubtitle: {
     fontSize: 14,
-    color: '#64748b',
+    color: palette.muted,
     textAlign: 'center',
     marginBottom: 32,
   },
@@ -681,7 +689,7 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   cancelModalBtnText: {
-    color: '#64748b',
+    color: palette.muted,
     fontSize: 14,
     fontWeight: '600',
   },

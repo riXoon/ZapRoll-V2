@@ -1,27 +1,29 @@
 # CCS Summit public pre-registration integration guide
 
-CCS Summit pre-registration uses one student form. Students verify their email, enter their details, and select their academic program. ZapRoll assigns the internal Student category and counts registrations against the existing student quota.
+CCS Summit organizers can publish a custom ZapRoll form, import an existing Google Forms workbook, or use both during a transition. In **Config → Pre-Reg → ZapRoll pre-registration form**, use **Design Pre-Registration Form** to save custom questions by role. **Enable all participant categories** switches the older student-only form to the shared category picker. **ZapRoll registration status** controls the hosted form independently of Google Forms.
 
 ## Load the public form
 
 Use the existing `/forms/{eventId}?type=pre-registration` URL. The CCS Summit event ID is `dd191aad-6220-4683-96e0-c82e051acb9c`. Set the forms server’s ZapRoll API origin and configure the same `ZAPROLL_FORMS_API_KEY` on both servers. Send the key only in server-to-server requests using the `X-ZapRoll-Forms-Key` header.
 
 1. Fetch `GET /api/event-workspace/{eventId}/config?form=pre-registration` on entry. Show the closed state if `data.event.pre_reg_open` is false or the API returns `410`.
-2. For CCS Summit, `data.event.student_pre_registration_only` is true. Render the questions directly from `data.form.pages` and omit the participant category picker. Each page contains a title, description, and questions. Use each question’s `id` as its answer key and honor its `required`, `subtype`, `options`, and `hasOther` values. If `data.form` is null, show that registration is unavailable.
-3. Collect full name with the surname, first name, and middle name hint, and verify the email address using the forms app’s existing flow. Render `student_program` as an academic program question. The Student role is assigned by ZapRoll.
-4. Render all four Day 1, three Day 2, and three Day 3 choices. Submit the chosen labels under `day_1_session_preference`, `day_2_session_preference`, and `day_3_session_preference`. The first two are required. ZapRoll stores the matching schedule IDs in `metadata.session_selections` by day without allocating seats.
+2. When `data.participantCategories` is present, render **Participant category** as a required choice using each option’s `value` and `label`. Options point to a saved `roleId`. For the `hasOther` option, require the written category. The three student categories point to the same Student role.
+3. Load the chosen role’s custom pages from `GET /api/event-workspace/forms/{roleId}?type=pre-registration`. Render the questions using their saved IDs, options, and required flags. Collect the full name and verify email as usual. Collect a student number as text for the Student role using the existing question if the template already includes it.
+4. Render `data.sessionChoices` grouped by `day`. Require one choice for Day 1 and Day 2 and allow one optional choice for Day 3. Submit the IDs as `metadata.day_1_session_id`, `metadata.day_2_session_id`, and `metadata.day_3_session_id`. The shared category, student program, and session choices are managed by ZapRoll so the role-specific form can focus on custom questions.
+
+While `data.event.student_pre_registration_only` is true, retain the older renderer for `data.form.pages` and its existing submission format.
 
 ## Submit from the forms server
 
-Send `POST /api/event-workspace/{eventId}/submissions/pre-registration` with the verified `email`, `full_name`, and the answers in `metadata`. Omit `role_id` for CCS Summit. Validate required fields and allowed choices using the form configuration. Send text from the referral question’s Other option as `metadata.referral_source_other`. Keep the contact and student numbers as strings. Apply the school’s existing handling of a privacy decline.
+Send `POST /api/event-workspace/{eventId}/submissions/pre-registration` with the verified `email`, `full_name`, and the answers in `metadata`. Include `metadata.participant_category`, the written `metadata.participant_category_other` for Other, and the selected session IDs. ZapRoll resolves the role from the category and checks any supplied `role_id` against it. Validate custom answers using the role template. Keep contact and student numbers as strings. Apply the school’s existing handling of a privacy decline.
 
-A first submission returns `201`. A retry for an existing registration returns `200` and its existing registration ID. Show the API’s validation or capacity message for `400` or `409`. A `410` means registration closed after the page was opened.
+A first custom Summit submission reserves the chosen sessions and returns `201`. A retry returns `200` and the existing registration ID. Show the API’s validation or capacity message for `400` or `409`. A `410` means registration closed after the page was opened. This path requires the [custom registration migration](supabase/migrations/20261128132435_summit_custom_preregistration_rosters.sql) and the updated webform renderer.
 
 ## Session attendance and student numbers
 
-Use **Settings → Check-in → Central student check-in** to display the event QR at the staffed Summit desk. ZapRoll serves the page directly at `/api/event-workspace/{eventId}/student-checkin`. It accepts one student number, finds the selected session for the current Manila date, and shows the session and venue after recording check-in. Existing registrations with saved choice labels are resolved against the same schedule IDs.
+Use **Config → Check-in → Attendance sessions** to display each session's hosted webform QR. The URL uses the session UUID with `type=attendance`. The forms server must call a reachable ZapRoll backend with the hosted-session migration applied. [Attendance form integration](ccs-summit-attendance-form-integration.md)
 
-Session switches and capacity rules apply. A missing selection, closed session, or unmatched registration stops check-in and does not create a participant or attendance record. The attendance CSV continues to include session, venue, and check-in time. The desk confirms that the student checked in for that session.
+Both student-number and verified-email submissions require a roster entry for the scanned session. Session switches and capacity rules apply. The attendance CSV includes session, venue, and check-in time.
 
 ## Session-link integration for other scheduled events
 

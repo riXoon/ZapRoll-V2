@@ -1,17 +1,16 @@
 import { eventPalette as palette } from '../components/eventPalette';
 import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { NavigationProp, ParamListBase, useFocusEffect } from '@react-navigation/native';
 import { styles as theme } from '../components/eventSettingsStyles';
 import { SettingsHeading } from '../components/SettingsHeading';
-import { eventLayout } from '../components/eventLayout';
+import { eventLayout, touchHitSlop } from '../components/eventLayout';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { Calendar, ChevronRight, Clock, LayoutDashboard, Users, Plus, Star, ClipboardCheck, Save, QrCode, MapPin, Pencil, Download, type LucideIcon } from 'lucide-react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { calendarDay, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
+import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
 import { type SelectedEvent, useEventSelection } from '../lib/eventSelection';
-import { API_URL } from '../config/api';
 
 type Role = {
   id: string; name: string; registration_capacity: number; student_priority: boolean;
@@ -27,14 +26,29 @@ type Session = {
   checkins?: { count: number }[];
   attendance_qr_url: string | null; feedback_qr_url: string | null;
 };
-type Person = { id: string; full_name: string; email: string; role_id: string; source: string };
+const summitOpeningMorningId = 'bde8d1a2-b528-483b-9542-d15fabff3cd5';
+const summitOpeningAfternoonId = '9754bb37-ac85-46ab-8261-3ce97e6c488f';
+type Person = {
+  id: string; full_name: string; email: string; role_id: string; source: string;
+  participant_category?: string | null; participant_category_other?: string | null;
+};
+type ParticipantPage = {
+  people: Person[]; next: string | null; categories?: string[]; categoryCounts?: Record<string, number>;
+};
+
+function participantCategoryLabel(category: string, counts?: Record<string, number>) {
+  const total = counts?.[category];
+  return total === undefined ? category : `${category} (${total.toLocaleString()})`;
+}
 type SettingsEvent = SelectedEvent & {
   pre_reg_manual?: boolean; pre_reg_open?: boolean; student_pre_registration_only?: boolean;
   shared_venue_capacity?: boolean;
 };
 type Workspace = {
   event: SettingsEvent; roles: Role[]; venues: Venue[]; sessions: Session[];
-  pre_registration_url?: string | null; central_attendance_path?: string;
+  pre_registration_url?: string | null;
+  google_forms_registration_url?: string;
+  registration_categories?: string[];
 };
 type Editor = { action: 'settings' | 'role' | 'venue' | 'session' | 'feedback'; values: Record<string, string>; priority?: boolean };
 type VenueResize = {
@@ -85,24 +99,37 @@ function Action({ title, onPress, disabled, expanded, add }: { title: string; on
   </TouchableOpacity>;
 }
 
-function Card({ title, icon: Icon, children, add, tone = palette.blue, setup }: React.PropsWithChildren<{
-  title: string; icon: LucideIcon; tone?: { ink: string; surface: string }; add?: { label: string; run: () => void; disabled?: boolean };
-  setup?: boolean;
+function Card({ title, summary, icon: Icon, children, add, tone = palette.blue, setup, collapsible, defaultCollapsed = false }: React.PropsWithChildren<{
+  title: string; summary?: string; icon: LucideIcon; tone?: { ink: string; surface: string };
+  add?: { label: string; run: () => void; disabled?: boolean };
+  setup?: boolean; collapsible?: boolean; defaultCollapsed?: boolean;
 }>) {
-  return <View style={[registration.card, setup && setupStyles.card]}>
-    <View style={registration.cardHeader}>
-      <View style={[registration.heading, setup && setupStyles.heading]}>
-        <View style={[registration.headingIcon, { backgroundColor: tone.surface }]}><Icon color={tone.ink} size={17} /></View>
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const headerContent = (
+    <View style={[registration.heading, setup && setupStyles.heading]}>
+      <View style={[registration.headingIcon, { backgroundColor: tone.surface }]}><Icon color={tone.ink} size={17} /></View>
+      <View style={registration.copy}>
         <Text accessibilityRole="header" style={[registration.headingText, setup && eventLayout.sectionTitle]}>{title}</Text>
+        {!!summary && <Text style={setupStyles.cardSummary} numberOfLines={1}>{summary}</Text>}
       </View>
-      {add && <TouchableOpacity accessibilityLabel={add.label} accessibilityRole="button"
+    </View>
+  );
+  return <View style={[registration.card, setup && setupStyles.card]}>
+    <View style={[registration.cardHeader, collapsed && { marginBottom: 0 }]}>
+      {collapsible ? (
+        <TouchableOpacity accessibilityRole="button" aria-expanded={!collapsed} onPress={() => setCollapsed(value => !value)} style={setupStyles.collapseTrigger}>
+          {headerContent}
+          <ChevronRight color={palette.muted} size={18} style={!collapsed ? { transform: [{ rotate: '90deg' }] } : undefined} />
+        </TouchableOpacity>
+      ) : headerContent}
+      {add && !collapsed && <TouchableOpacity accessibilityLabel={add.label} accessibilityRole="button"
         accessibilityState={{ disabled: !!add.disabled }} disabled={add.disabled}
         style={[registration.addButton, setup && setupStyles.addButton, add.disabled && registration.inactive]} onPress={add.run}>
-        <Plus color="#bfdbfe" size={16} />
+        <Plus color={palette.blue.ink} size={15} />
         <Text style={registration.addText}>{add.label}</Text>
       </TouchableOpacity>}
     </View>
-    {children}
+    {!collapsed && children}
   </View>;
 }
 
@@ -111,34 +138,63 @@ function SetupEmpty({ children }: React.PropsWithChildren) {
 }
 
 const setupStyles = StyleSheet.create({
-  card: { ...eventLayout.panel, padding: 16, marginBottom: 16 },
+  card: { ...eventLayout.panel, padding: 16, marginBottom: 14 },
   heading: { flexBasis: 142 },
+  collapseTrigger: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
+  cardSummary: { color: palette.muted, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
   description: { color: palette.secondary, fontSize: 14, lineHeight: 20 },
-  addButton: { minHeight: 48, maxWidth: '100%', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: palette.blue.surface },
+  addButton: { minHeight: 42, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 10, backgroundColor: palette.blue.surface, borderWidth: 1, borderColor: palette.blue.edge },
   empty: { padding: 12, borderRadius: 12, backgroundColor: palette.canvas },
   quotaSummary: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
   quotaCell: { flexGrow: 1, flexBasis: 105, minWidth: 0, padding: 12, gap: 3, backgroundColor: palette.canvas, borderRadius: 12 },
   quotaNumber: { color: palette.text, fontSize: 24, fontWeight: '700', fontVariant: ['tabular-nums'] },
   dateInput: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   dateValue: { flex: 1 },
-  row: { minHeight: 60, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.edge },
-  venue: { gap: 12, paddingVertical: 16 },
+  row: { minHeight: 56, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.edge },
+  venue: { gap: 10, paddingVertical: 14 },
   capacitySummary: { gap: 6 },
   capacityTrack: { height: 7, backgroundColor: palette.edge, borderRadius: 6, overflow: 'hidden' },
   capacityFill: { height: '100%', borderRadius: 6 },
-  venueSessions: { gap: 12, padding: 12, borderRadius: 10, backgroundColor: palette.canvas },
   editor: { gap: 12, padding: 12, backgroundColor: palette.canvas, borderRadius: 12, borderWidth: 1, borderColor: palette.blue.edge },
   dayTitle: { ...eventLayout.sectionTitle, fontSize: 16 },
   daySelected: { borderColor: palette.blue.edge, backgroundColor: palette.blue.surface },
   scheduleAdd: { marginBottom: 0, backgroundColor: palette.blue.surface, paddingVertical: 8 },
-  session: { padding: 12, borderRadius: 12, backgroundColor: palette.canvas, gap: 8 },
+  session: { padding: 12, borderRadius: 12, backgroundColor: palette.canvas, gap: 8, borderWidth: 1, borderColor: palette.edge },
   sessionMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  status: { alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5, overflow: 'hidden', fontSize: 14, fontWeight: '700', marginBottom: 10 },
+  statusBar: { ...eventLayout.panel, padding: 14, marginBottom: 18, gap: 10 },
+  statusTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  status: { alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5, overflow: 'hidden', fontSize: 13, fontWeight: '700' },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.78)', justifyContent: 'flex-end' },
+  sheetContainer: { backgroundColor: palette.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, borderTopWidth: 1, borderColor: palette.edge, maxHeight: '90%' },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 20, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: palette.edge },
+  sheetTitle: { color: palette.text, fontSize: 19, fontWeight: '700' },
+  sheetSub: { color: palette.muted, fontSize: 13, marginTop: 2 },
+  sheetCloseBtn: { minHeight: 40, paddingHorizontal: 12, borderRadius: 10, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge, justifyContent: 'center' },
+  sheetCloseText: { color: palette.secondary, fontSize: 13, fontWeight: '700' },
+  sheetBody: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 20, gap: 14 },
+  sheetFooter: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingVertical: 14, borderTopWidth: 1, borderColor: palette.edge, backgroundColor: palette.surface },
+  sheetCancelBtn: { minHeight: 48, paddingHorizontal: 16, borderRadius: 12, borderWidth: 1, borderColor: '#334155', justifyContent: 'center', alignItems: 'center' },
+  sheetCancelText: { color: palette.secondary, fontSize: 15, fontWeight: '700' },
+  sheetSaveBtn: { flex: 1, minHeight: 48, borderRadius: 12, backgroundColor: palette.primary, flexDirection: 'row', gap: 8, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16 },
+  sheetSaveText: { color: palette.text, fontSize: 15, fontWeight: '700' },
+  twoCol: { flexDirection: 'row', gap: 10 },
+  col: { flex: 1, minWidth: 0 },
+  venueChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
+  venueChip: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 11, backgroundColor: palette.canvas, borderWidth: 1, borderColor: '#334155', justifyContent: 'center' },
+  venueChipActive: { backgroundColor: palette.blue.surface, borderColor: palette.blue.edge },
+  venueChipText: { color: palette.secondary, fontSize: 14, fontWeight: '600' },
+  venueChipTextActive: { color: palette.blue.ink, fontWeight: '700' },
+  advancedToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: 12, borderRadius: 12, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge },
+  advancedTitle: { color: palette.text, fontSize: 14, fontWeight: '700' },
+  advancedSub: { color: palette.muted, fontSize: 12, marginTop: 2 },
+  advancedBody: { gap: 4, padding: 12, borderRadius: 12, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge },
+  allocPreview: { padding: 12, borderRadius: 12, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge, gap: 6 },
+  venueSessions: { gap: 12, padding: 12, borderRadius: 10, backgroundColor: palette.canvas },
 });
 
 function CapacityMeter({ used, total, color }: { used: number; total: number; color: string }) {
-  const percentage = total > 0 ? Math.min(100, used / total * 100) : 0;
-  return <View style={setupStyles.capacityTrack}>
+  const percentage = total > 0 ? Math.min(100, Math.round(used / total * 100)) : 0;
+  return <View accessible accessibilityRole="progressbar" accessibilityLabel={`${percentage}% used, ${used} of ${total}`} style={setupStyles.capacityTrack}>
     <View style={[setupStyles.capacityFill, { backgroundColor: color, width: `${percentage}%` }]} />
   </View>;
 }
@@ -170,32 +226,58 @@ const registration = StyleSheet.create({
   item: { gap: 10, marginBottom: 12 },
   panel: { padding: 12, backgroundColor: '#0b1424', borderColor: '#24354e', borderWidth: 1, borderRadius: 12 },
   compactRow: { minHeight: 58, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#2c3c54' },
-  action: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#17253a', marginBottom: 6 },
+  action: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: '#17253a', borderWidth: 1, borderColor: '#24354e', marginBottom: 8 },
   actionText: { flex: 1, color: '#eff6ff', fontSize: 14, fontWeight: '600' },
   inactive: { opacity: 0.5 },
-  addButton: { minHeight: 44, alignItems: 'center', flexDirection: 'row', gap: 5, paddingHorizontal: 8 },
+  addButton: { minHeight: 42, alignItems: 'center', flexDirection: 'row', gap: 6, paddingHorizontal: 12 },
   addText: { color: '#bfdbfe', fontSize: 13, fontWeight: '700', flexShrink: 1 },
-  primary: { marginTop: 8, minHeight: 48, paddingHorizontal: 15, paddingVertical: 9, borderRadius: 11, backgroundColor: '#245dc2', flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
+  primary: { marginTop: 8, minHeight: 48, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12, backgroundColor: '#245dc2', flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
   primaryText: { color: '#ffffff', fontSize: 15, fontWeight: '700', flexShrink: 1 },
-  qrAction: { minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, backgroundColor: '#203659', paddingHorizontal: 12, borderRadius: 10 },
+  qrAction: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, backgroundColor: palette.blue.surface, borderWidth: 1, borderColor: palette.blue.edge, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 10 },
+  exportPill: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, backgroundColor: palette.surface, borderWidth: 1, borderColor: '#334155', paddingHorizontal: 13, paddingVertical: 8, borderRadius: 10 },
+  exportPillText: { color: palette.secondary, fontSize: 13, fontWeight: '700' },
+  sessionActionBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 },
+  venueFilterScroll: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 12 },
+  venueFilterChip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, backgroundColor: palette.canvas, borderWidth: 1, borderColor: '#334155' },
+  venueFilterChipActive: { backgroundColor: palette.blue.surface, borderColor: palette.blue.edge },
+  venueFilterText: { color: palette.muted, fontSize: 13, fontWeight: '600' },
+  venueFilterTextActive: { color: palette.blue.ink, fontWeight: '700' },
   statusRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10 },
   status: { color: '#e2e8f0', fontSize: 15, fontWeight: '700' },
   open: { color: '#86efac' },
   closed: { color: '#fcd796' },
-  dayPicker: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
-  dayButton: { minHeight: 44, paddingHorizontal: 10, paddingVertical: 8, justifyContent: 'center', borderWidth: 1, borderColor: '#344560', borderRadius: 9 },
+  dayPicker: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  dayButton: { minHeight: 42, paddingHorizontal: 12, paddingVertical: 8, justifyContent: 'center', borderWidth: 1, borderColor: '#344560', borderRadius: 10 },
   selectedDay: { borderColor: palette.amber.edge, backgroundColor: palette.amber.surface },
   notice: { padding: 12, borderRadius: 10, backgroundColor: '#19283d', marginBottom: 12, color: '#d3deec', fontSize: 14 },
-  line: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   copy: { flex: 1, minWidth: 0, gap: 3 },
   detail: { color: '#a8b7cc', fontSize: 13 },
-  title: { color: '#f8fafc', fontSize: 16, fontWeight: '700' },
-  iconButton: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignItems: 'center' },
+  title: { color: '#f8fafc', fontSize: 15, fontWeight: '700' },
+  iconButton: { minHeight: 42, minWidth: 42, borderRadius: 10, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge, justifyContent: 'center', alignItems: 'center' },
   quotas: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   quota: { color: '#cbd5e1', backgroundColor: '#1e293b', paddingVertical: 5, paddingHorizontal: 9, borderRadius: 8 },
   day: { color: '#bfdbfe', fontSize: 14, fontWeight: '700', marginBottom: 10 },
   save: { flex: 1, minHeight: 48, borderRadius: 12, padding: 10, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center' },
   choice: { minHeight: 48, justifyContent: 'center', marginBottom: 6 },
+  participantHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginTop: 8, marginBottom: 10 },
+  participantCount: { color: palette.muted, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, backgroundColor: palette.canvas, borderColor: '#334155', borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, marginBottom: 10 },
+  searchInput: { flex: 1, color: palette.text, fontSize: 15, minHeight: 46, paddingVertical: 8 },
+  clearSearch: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 6 },
+  sourceChips: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  sourceChip: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 10, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge },
+  sourceChipActive: { backgroundColor: palette.blue.surface, borderColor: palette.blue.edge },
+  sourceChipText: { color: palette.muted, fontSize: 13, fontWeight: '600' },
+  sourceChipTextActive: { color: palette.blue.ink, fontWeight: '700' },
+  personRow: { paddingVertical: 12, gap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.edge },
+  personTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  personName: { flex: 1, color: palette.text, fontSize: 15, fontWeight: '700' },
+  personMeta: { color: palette.muted, fontSize: 13 },
+  sourcePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7 },
+  sourcePreReg: { backgroundColor: palette.emerald.surface },
+  sourceWalkIn: { backgroundColor: palette.amber.surface },
+  sourcePillText: { fontSize: 12, fontWeight: '700' },
 });
 
 function EditControl({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) {
@@ -212,13 +294,13 @@ function ExportControl({ title, disabled, onPress }: { title: string; disabled: 
   </TouchableOpacity>;
 }
 
-function FormBuilderCard({ title, tone, action, prompt, empty, choices, disabled }: {
+function FormBuilderCard({ title, summary, tone, action, prompt, empty, choices, disabled }: {
   tone: { ink: string; surface: string };
-  title: string; action: string; prompt: string; empty: string; disabled?: boolean;
+  title: string; summary?: string; action: string; prompt: string; empty: string; disabled?: boolean;
   choices: { id: string; label: string; open: () => void }[];
 }) {
   const [expanded, setExpanded] = useState(false);
-  return <Card title={title} tone={tone} icon={Pencil}>
+  return <Card collapsible title={title} summary={summary} tone={tone} icon={Pencil}>
     {choices.length ? <>
       <Action title={action} disabled={disabled} expanded={expanded} onPress={() => setExpanded(value => !value)} />
       {expanded && <>
@@ -249,14 +331,24 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     error: { color: '#fca5a5', paddingVertical: 8 },
     row: { flexDirection: 'row' as const, justifyContent: 'space-between' as const, alignItems: 'center' as const },
   };
-  const [selected, setSelected] = useState<Workspace | null>(null);
+  const [selected, setSelected] = useState<Workspace | null>(() => getCachedWorkspace?.<Workspace>(`/${event.id}`) ?? null);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [editor, setEditor] = useState<Editor | null>(null);
   const [identityChanges, setIdentityChanges] = useState<Record<string, string>>({});
   const [datePicker, setDatePicker] = useState<{ key: string; mode: PickerMode } | null>(null);
   const [addedDays, setAddedDays] = useState<string[]>([]);
   const [chosenDay, setChosenDay] = useState<string | null>(null);
+  const [chosenVenueId, setChosenVenueId] = useState<string | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
-  const [participants, setParticipants] = useState<{ people: Person[]; next: string | null } | null>(null);
+  const [participants, setParticipants] = useState<(ParticipantPage & { category?: string }) | null>(null);
+  const [showParticipantCategories, setShowParticipantCategories] = useState(false);
+  const [participantQuery, setParticipantQuery] = useState('');
+  const [participantSource, setParticipantSource] = useState<'all' | 'pre-reg' | 'walk-in'>('all');
+  const [showSessionAdvanced, setShowSessionAdvanced] = useState(false);
+  const [staffCheckin, setStaffCheckin] = useState<{
+    session: Session; identity: string; error?: string; receipt?: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const operation = useRef(false);
@@ -280,19 +372,27 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     setSelected(await workspaceRequest<Workspace>(`/${event.id}`));
   }, [event.id]);
 
-  const loadParticipants = useCallback((after?: string) => perform(async () => {
+  const loadParticipants = useCallback((after?: string, category?: string) => perform(async () => {
+    const params: string[] = [];
+    if (after) params.push(`after=${encodeURIComponent(after)}`);
+    if (category) params.push(`category=${encodeURIComponent(category)}`);
+    const query = params.join('&');
     const [page] = await Promise.all([
-      workspaceRequest<{ people: Person[]; next: string | null }>(
-        `/${event.id}/participants${after ? `?after=${after}` : ''}`,
-      ),
-      after ? Promise.resolve() : refresh(),
+      workspaceRequest<ParticipantPage>(`/${event.id}/participants${query ? `?${query}` : ''}`),
+      after || category ? Promise.resolve() : refresh(),
     ]);
-    setParticipants(current => ({ people: [...(after && current ? current.people : []), ...page.people], next: page.next }));
+    setParticipants(current => ({
+      ...page, category, people: after && current ? [...current.people, ...page.people] : page.people,
+      categoryCounts: page.categoryCounts ?? current?.categoryCounts,
+    }));
+    setShowParticipantCategories(false);
   }), [event.id, perform, refresh]);
 
   useFocusEffect(useCallback(() => {
     if (showParticipants) {
       void loadParticipants();
+    } else if (selectedRef.current) {
+      void refresh().catch(() => {});
     } else {
       void perform(refresh);
     }
@@ -374,18 +474,31 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     navigation.navigate('QRGenerator', { url: link, title, eventName: selected.event.name, eventMode: 'scheduled', isOpen: true, type });
   };
 
-  const sessionFormChoices = (formType: 'attendance' | 'evaluation') => selected?.sessions.map(session => {
-    const venue = selected.venues.find(item => item.id === session.venue_id)?.name;
-    const slot = localDateTime(session.starts_at, selected.event.timezone);
-    const label = [session.title, venue, slot].filter(Boolean).join(' · ');
-    return {
-      id: session.id,
-      label,
-      open: () => navigation.navigate('EvaluationForm', {
-        eventId: event.id, eventName: event.name, sessionId: session.id, sessionTitle: label, formType,
-      }),
-    };
-  }) ?? [];
+  const sessions = selected?.sessions ?? [];
+  const openingMorning = sessions.find(session => session.id === summitOpeningMorningId);
+  const openingAfternoon = sessions.find(session => session.id === summitOpeningAfternoonId);
+  const sessionDay = (session: Session) => localDateTime(session.starts_at, 'Asia/Manila').slice(0, 10);
+  const attendanceSessions = openingMorning && openingAfternoon && sessionDay(openingMorning) === sessionDay(openingAfternoon)
+    ? sessions.flatMap(session => {
+      if (session.id === openingMorning.id) return [session, openingAfternoon];
+      return session.id === openingAfternoon.id ? [] : [session];
+    })
+    : sessions;
+
+  const sessionFormChoices = (formType: 'attendance' | 'evaluation') => selected
+    ? (formType === 'attendance' ? attendanceSessions : sessions).map(session => {
+      const venue = selected.venues.find(item => item.id === session.venue_id)?.name;
+      const slot = localDateTime(session.starts_at, selected.event.timezone);
+      const label = [session.title, venue, slot].filter(Boolean).join(' · ');
+      return {
+        id: session.id,
+        label,
+        open: () => navigation.navigate('EvaluationForm', {
+          eventId: event.id, eventName: event.name, sessionId: session.id, sessionTitle: label, formType,
+        }),
+      };
+    })
+    : [];
 
   const share = (kind: 'participants' | 'attendance' | 'feedback' | 'student-colleges', sessionId?: string) => perform(async () => {
     if (!selected) return;
@@ -398,21 +511,22 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   });
 
   const capacityValues = (caps: Record<string, number>) => Object.fromEntries(Object.entries(caps).map(([id, value]) => [`cap-${id}`, String(value)]));
-  const editSession = (day: string, session?: Session) => setEditor({
-    action: 'session',
-    values: {
-      id: session?.id || newEventRequestId(), day, title: session?.title || '', venue_id: session?.venue_id || '',
-      capacity: session ? String(session.capacity) : '', reserved_students: String(session?.reserved_students ?? 0),
-      attendance_url: session?.attendance_url || '', feedback_url: session?.feedback_url || '',
-      ...Object.fromEntries(['starts_at', 'ends_at', 'checkin_opens_at', 'walkins_open_at'].map(key => [
-        key, session ? localDateTime(session[key as keyof Session] as string, 'Asia/Manila') : '',
-      ])),
-      ...capacityValues(session?.role_caps || {}),
-    },
-  });
+  const editSession = (day: string, session?: Session) => {
+    setShowSessionAdvanced(false);
+    setEditor({
+      action: 'session',
+      values: {
+        id: session?.id || newEventRequestId(), day, title: session?.title || '', venue_id: session?.venue_id || '',
+        capacity: session ? String(session.capacity) : '', reserved_students: String(session?.reserved_students ?? 0),
+        attendance_url: session?.attendance_url || '', feedback_url: session?.feedback_url || '',
+        ...Object.fromEntries(['starts_at', 'ends_at', 'checkin_opens_at', 'walkins_open_at'].map(key => [
+          key, session ? localDateTime(session[key as keyof Session] as string, 'Asia/Manila') : '',
+        ])),
+        ...capacityValues(session?.role_caps || {}),
+      },
+    });
+  };
   const editable = selected?.event.lifecycle !== 'archived';
-  const centralAttendanceUrl = selected?.central_attendance_path
-    ? API_URL.replace(/\/$/, '') + selected.central_attendance_path : null;
   const savedIdentity = {
     name: selected?.event.name || '', event_date: selected?.event.event_date || '',
     registration_opens_at: localDateTime(selected?.event.registration_opens_at ?? null, 'Asia/Manila'),
@@ -465,10 +579,12 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     : new Date();
 
   const venueEditor = editor?.action === 'venue' ? editor : null;
-  const venueRows: (Venue | null)[] = [...(selected?.venues ?? [])];
-  if (venueEditor && !venueRows.some(venue => venue?.id === venueEditor.values.id)) venueRows.push(null);
+  const sessionEditor = editor?.action === 'session' ? editor : null;
+  const feedbackEditor = editor?.action === 'feedback' ? editor : null;
+  const venueRows: Venue[] = selected?.venues ?? [];
 
-  const studentOnly = selected?.event.student_pre_registration_only === true;
+  const summitRegistration = Boolean(selected?.registration_categories?.length);
+  const studentOnly = !summitRegistration && selected?.event.student_pre_registration_only === true;
   const sharedVenueCapacity = selected?.event.shared_venue_capacity === true;
   const sessionVenue = selected?.venues.find(venue => venue.id === editor?.values.venue_id);
   const savedRoles = (selected?.roles ?? []).filter(role => !studentOnly || role.name.trim().toLowerCase() === 'student');
@@ -478,8 +594,8 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const now = Date.now();
   const sessionsByDay = new Map<string, Session[]>();
   const sessionsByVenue = new Map<string, Session[]>();
-  for (const session of selected?.sessions ?? []) {
-    const day = localDateTime(session.starts_at, 'Asia/Manila').slice(0, 10);
+  for (const session of attendanceSessions) {
+    const day = sessionDay(session);
     const group = sessionsByDay.get(day) || [];
     group.push(session);
     sessionsByDay.set(day, group);
@@ -491,11 +607,19 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const today = localDateTime(new Date(now).toISOString(), 'Asia/Manila').slice(0, 10);
   const activeDay = chosenDay && visibleDays.includes(chosenDay) ? chosenDay
     : !isSetup && visibleDays.includes(today) ? today : visibleDays[0];
-  const visibleSessions = activeDay ? sessionsByDay.get(activeDay) ?? [] : [];
+  const activeVenueId = chosenVenueId && (selected?.venues ?? []).some(venue => venue.id === chosenVenueId) ? chosenVenueId : null;
+  const visibleSessions = (activeDay ? sessionsByDay.get(activeDay) ?? [] : [])
+    .filter(session => !activeVenueId || session.venue_id === activeVenueId);
+  const feedbackSessions = (activeDay ? sessions.filter(session => sessionDay(session) === activeDay) : sessions)
+    .filter(session => !activeVenueId || session.venue_id === activeVenueId);
   const registrationOpen = !!current && editable && (current.pre_reg_manual ? !!current.pre_reg_open :
     current.lifecycle === 'active' && now >= Date.parse(current.registration_opens_at || '') && now < Date.parse(current.pre_reg_deadline || ''));
   const toggleRegistration = (open: boolean) => perform(async () => {
     const saved = await workspaceRequest<SettingsEvent>(`/${event.id}/actions/pre-reg-status`, { open });
+    setSelected(workspace => workspace && ({ ...workspace, event: saved }));
+  });
+  const enableRegistrationCategories = () => perform(async () => {
+    const saved = await workspaceRequest<SettingsEvent>(`/${event.id}/actions/enable-registration-categories`, {});
     setSelected(workspace => workspace && ({ ...workspace, event: saved }));
   });
   const setAttendanceStatus = (id: string, open: boolean | null) => perform(async () => {
@@ -507,6 +631,23 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
       sessions: workspace.sessions.map(session => session.id === saved.id ? { ...session, ...saved } : session),
     }));
   });
+  const recordStaffCheckin = () => perform(async () => {
+    if (!staffCheckin || !staffCheckin.identity.trim()) return;
+    const identity = staffCheckin.identity.trim();
+    const body = identity.includes('@') ? { email: identity } : { student_number: identity };
+    try {
+      const receipt = await workspaceRequest<{ created: boolean }>(
+        `/${event.id}/sessions/${staffCheckin.session.id}/staff-checkin`, body,
+      );
+      setStaffCheckin({
+        session: staffCheckin.session, identity: '',
+        receipt: receipt.created ? 'Attendance recorded.' : 'This participant is already checked in.',
+      });
+      void refresh().catch(() => {});
+    } catch (cause) {
+      setStaffCheckin({ ...staffCheckin, error: cause instanceof Error ? cause.message : 'Could not record attendance.' });
+    }
+  });
   const roles: (Role | undefined)[] = [...savedRoles];
   if (inlineRole && !savedRoles.some(role => role.id === inlineRole.values.id)) roles.push(undefined);
   const quotaTotal = roles.reduce((total, role) => total + (inlineRole && (!role || inlineRole.values.id === role.id)
@@ -514,77 +655,43 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const usageKnown = savedRoles.every(role => role.registrations !== undefined);
   const usedTotal = savedRoles.reduce((total, role) => total + (role.registrations?.[0]?.count ?? 0), 0);
 
+  const totalVenueSeats = (selected?.venues ?? []).reduce((sum, venue) => sum + venue.capacity, 0);
+  const datePickerModal = (
+    <DateTimePickerModal themeVariant="dark" isVisible={Boolean(datePicker)} mode={datePicker?.mode ?? 'date'} date={initialDate}
+      onCancel={() => setDatePicker(null)} onConfirm={date => {
+        if (!datePicker) return;
+        setDatePicker(null);
+        if (datePicker.key === 'add-day') {
+          const day = calendarDay(date);
+          if (!sessionDays.includes(day)) setAddedDays(current => [...current, day]);
+          setChosenDay(day);
+          return;
+        }
+        const time = [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+        const day = datePicker.mode === 'time' ? (pickedValue || values.day).slice(0, 10) : calendarDay(date);
+        updateField(datePicker.key, datePicker.mode === 'date' ? day : `${day} ${time}`);
+      }} />
+  );
+
   return <>
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     {busy && <ActivityIndicator color="#60a5fa" />}
-    {editor?.action === 'session' ? <>
-      {isSetup && <Card setup title="Session details" icon={Calendar}>
-        {field('title', 'Session title')}
-        <Text style={theme.label}>Venue</Text>
-        {selected?.venues.map(venue => {
-          const chosen = editor.values.venue_id === venue.id;
-          return <TouchableOpacity key={venue.id} accessibilityRole="radio" accessibilityState={{ checked: chosen }}
-            disabled={busy} style={[theme.roleCard, registration.choice, chosen && { borderColor: '#3b82f6' }]}
-            onPress={() => !chosen && setEditor({ ...editor, values: {
-              ...Object.fromEntries(Object.entries(editor.values).filter(([key]) => !key.startsWith('cap-'))),
-              venue_id: venue.id, capacity: String(venue.capacity),
-              ...capacityValues(Object.fromEntries(savedRoles.filter(role => role.id in venue.role_caps)
-                .map(role => [role.id, venue.role_caps[role.id]]))),
-            } })}>
-            <Text style={registration.title}>{chosen ? '✓  ' : ''}{venue.name}</Text>
-          </TouchableOpacity>;
-        })}
-      </Card>}
-      <Card setup={isSetup} title={isSetup ? 'Session schedule' : 'Session Schedule'} icon={Clock}>
-        <Text style={[registration.detail, { marginBottom: 16 }]}>{dayLabel(editor.values.day)} · Manila time</Text>
-        {dateField('starts_at', 'Session starts', 'time')}{dateField('ends_at', 'Session ends', 'time')}
-        {dateField('checkin_opens_at', 'Check-in opens', 'time', 'At session start')}
-        {dateField('walkins_open_at', 'Walk-ins open', 'time', 'No walk-ins during session')}
-      </Card>
-      {isSetup && <Card setup title={sharedVenueCapacity ? 'Session seating' : 'Session capacity'} icon={Users} tone={palette.emerald}>
-        <Text style={theme.label}>Checked in: {selected?.sessions.find(session => session.id === editor.values.id)?.checkins?.[0]?.count ?? 0}</Text>
-        {sharedVenueCapacity ? <Text style={registration.detail}>
-          {sessionVenue ? `${sessionVenue.capacity.toLocaleString()} seats from ${sessionVenue.name}` : 'Choose a venue to set the seat limit.'}
-        </Text> : <>
-          {field('capacity', 'Total capacity', true)}
-          {savedRoles.map(role => field(`cap-${role.id}`, `${role.name} capacity`, true))}
-          {otherAllocated > 0 && <Text style={registration.detail}>{otherAllocated} seats in existing allocations</Text>}
-        </>}
-        {field('reserved_students', 'Seats protected for pre-registered students', true)}
-      </Card>}
-      {!centralAttendanceUrl && <Card setup={isSetup} title={isSetup ? 'Attendance form' : 'Attendance Form'} icon={QrCode}>{field('attendance_url', 'Attendance form URL (optional)')}</Card>}
-      <SaveSettings title="Save session" disabled={busy || (sharedVenueCapacity && !sessionVenue)} onPress={() => save(editor)} />
-      <Action title="Cancel" disabled={busy} onPress={() => setEditor(null)} />
-    </> : editor?.action === 'feedback' ? <View style={styles.card}>
-      <View style={theme.cardHeaderRow}><SettingsHeading icon={Star} title="Session feedback" /></View>
-      {field('feedback_url', 'Optional feedback form URL')}
-       <SaveSettings title="Save feedback link" disabled={busy} onPress={() => save(editor)} />
-      <Action title="Cancel" disabled={busy} onPress={() => setEditor(null)} />
-    </View> : participants && activeTab === 'pre-reg' ? <View style={styles.card}>
-      <Action title="Back to event" disabled={busy} onPress={() => {
-        setParticipants(null);
-        navigation.setParams({ showParticipants: false });
-      }} />
-      <Text style={styles.section}>Participant records</Text>
-      {participants.people.map(person => <View key={person.id} style={styles.card}>
-        <Text style={styles.buttonText}>{person.full_name}</Text>
-        <Text style={styles.label}>{person.email}</Text>
-        <Text style={styles.label}>{selected?.roles.find(role => role.id === person.role_id)?.name} · {person.source}</Text>
-      </View>)}
-      {!participants.people.length && <Text style={styles.label}>No registrations yet.</Text>}
-      {participants.next && <Action title="Load more" disabled={busy} onPress={() => void loadParticipants(participants.next!)} />}
-    </View> : !selected ? (
+    {!selected ? (
       !busy && <Action title="Retry loading event settings" onPress={() => void perform(refresh)} />
     ) : <>
       {selected.event.lifecycle === 'archived' && <Text style={registration.notice}>Archived event. Participant records and exports are available here.</Text>}
       {(isSetup || activeTab === 'pre-reg') && <>
-        {isSetup && <Card setup title="Event details" icon={LayoutDashboard}>
+        {isSetup && <Card setup collapsible defaultCollapsed={selected.event.lifecycle !== 'draft'}
+          summary={[identity.name, identity.event_date ? dayLabel(identity.event_date) : ''].filter(Boolean).join(' · ')}
+          title="Event details" icon={LayoutDashboard}>
           {field('name', 'Event Name', false, true)}
           {dateField('event_date', 'Event Date', 'date')}
           {editable && detailsChanged && <SaveSettings title="Save event details" disabled={busy || !!editor}
             onPress={() => save({ action: 'settings', values: { ...savedIdentity, name: identity.name, event_date: identity.event_date } })} />}
         </Card>}
-        {!isSetup && <Card tone={palette.emerald} title="Pre-registration status" icon={Clock}>
+        {!isSetup && <Card collapsible tone={palette.emerald}
+          summary={`${registrationOpen ? 'Open' : 'Closed'} · ${current?.pre_reg_manual ? 'Manual' : 'Follows schedule'}`}
+          title={summitRegistration ? 'ZapRoll registration status' : 'Pre-registration status'} icon={Clock}>
           <View style={registration.statusRow}>
             <View style={registration.copy}>
               <Text style={[registration.status, registrationOpen ? registration.open : registration.closed]}>{registrationOpen ? 'Open' : 'Closed'}</Text>
@@ -604,16 +711,42 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
               } })} />}
           </View>}
         </Card>}
-        {!isSetup && (editable || selected.pre_registration_url) && <Card tone={palette.emerald} title="Pre-Registration Form" icon={Pencil}>
+        {!isSetup && (editable || selected.pre_registration_url) &&
+          <Card collapsible tone={palette.emerald}
+            summary={selected.pre_registration_url ? 'QR & link ready' : 'Configure form'}
+            title={summitRegistration ? 'ZapRoll pre-registration form' : 'Pre-Registration Form'} icon={Pencil}>
+          {summitRegistration && <Text style={registration.detail}>
+            Customize questions by role. Set category quotas and session seats in Setup.
+          </Text>}
           {selected.pre_registration_url && <FormLink label="Pre-registration" value={selected.pre_registration_url}
             qr={editable ? selected.pre_registration_url : null} onPress={url => showQr(url, 'Pre-registration', 'pre-reg')} />}
+          {summitRegistration && selected.event.student_pre_registration_only && editable &&
+            <Action title="Enable all participant categories" disabled={busy} onPress={() => void enableRegistrationCategories()} />}
           {editable && (savedRoles.length ? <Action title="Design Pre-Registration Form" disabled={busy || !!inlineRole}
             onPress={() => navigation.navigate('EvaluationForm', {
               eventId: event.id, eventName: selected.event.name, formType: 'pre-registration',
               registrationRoles: savedRoles.map(({ id, name }) => ({ id, name })),
+              ...(summitRegistration && {
+                registrationCategories: selected.registration_categories,
+                categoriesEnabled: !selected.event.student_pre_registration_only,
+              }),
             })} /> : <Text style={registration.detail}>Add a participant role in Setup to design the pre-registration form.</Text>)}
         </Card>}
-        <Card setup={isSetup} tone={isSetup ? palette.emerald : palette.blue} title={isSetup ? studentOnly ? "Student quota" : "Role quotas" : studentOnly ? "Student registration settings" : "Role settings"} icon={Users} add={editable && isSetup && !studentOnly ? { label: 'Add role', disabled: !!editor || busy,
+        {!isSetup && selected.google_forms_registration_url && <Card collapsible tone={palette.emerald}
+          summary="Optional Excel import" title="Google Forms registration" icon={Pencil}>
+          <Text style={registration.detail}>Edit registration questions in Google Forms. Import the workbook if you collected responses there.</Text>
+          <FormLink label="Google Forms registration" value={selected.google_forms_registration_url}
+            qr={editable ? selected.google_forms_registration_url : null} onPress={url => showQr(url, 'Pre-registration', 'pre-reg')} />
+          {editable && <Action title="Import responses" disabled={busy} onPress={() => navigation.navigate('SummitRegistrationImport', {
+            eventId: selected.event.id, eventName: selected.event.name, timeZone: selected.event.timezone,
+            registrationUrl: selected.google_forms_registration_url,
+          })} />}
+        </Card>}
+        <Card setup={isSetup} collapsible
+          summary={isSetup
+            ? (roles.length ? `${quotaTotal.toLocaleString()} slots${usageKnown ? ` · ${Math.max(0, quotaTotal - usedTotal).toLocaleString()} available` : ''}` : 'No roles yet')
+            : `${roles.length} ${roles.length === 1 ? 'role' : 'roles'}`}
+          tone={isSetup ? palette.emerald : palette.blue} title={isSetup ? studentOnly ? "Student quota" : "Role quotas" : studentOnly ? "Student registration settings" : "Role settings"} icon={Users} add={editable && isSetup && !studentOnly ? { label: 'Add role', disabled: !!editor || busy,
           run: () => setEditor({ action: 'role', values: { id: newEventRequestId() } }) } : undefined}>
           {isSetup && !!roles.length && <View style={setupStyles.quotaSummary}>
             <View style={setupStyles.quotaCell}><Text style={setupStyles.quotaNumber}>{quotaTotal.toLocaleString()}</Text><Text style={setupStyles.description}>Total slots</Text></View>
@@ -663,7 +796,7 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
             </View>;
           })}
         </Card>
-        {!isSetup && <Card title="Participant Data" icon={Users}>
+        {!isSetup && <Card collapsible summary="Records & CSV exports" title="Participant Data" icon={Users}>
         <Action title="View participant records" disabled={busy} onPress={() => void loadParticipants()} />
         <Action title="Export participant records" disabled={busy} onPress={() => void share('participants')} />
          {selected.roles.some(role => role.name.trim().toLowerCase() === 'student') &&
@@ -671,77 +804,23 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         </Card>}
       </>}
       {(isSetup || activeTab === 'event-day') && <>
-        {isSetup && <Card setup title={sharedVenueCapacity ? 'Venues and sessions' : 'Venue capacity'} icon={MapPin} tone={palette.violet} add={editable ? { label: 'Add venue', disabled: busy || !!editor || !savedRoles.length,
+        {isSetup && <Card setup collapsible
+          summary={venueRows.length ? `${venueRows.length} ${venueRows.length === 1 ? 'venue' : 'venues'} · ${totalVenueSeats.toLocaleString()} seats` : 'No venues yet'}
+          title={sharedVenueCapacity ? 'Venues and sessions' : 'Venue capacity'} icon={MapPin} tone={palette.violet} add={editable ? { label: 'Add venue', disabled: busy || !!editor || !savedRoles.length,
           run: () => setEditor({ action: 'venue', values: { id: newEventRequestId() } }) } : undefined}>
           {!venueRows.length && <SetupEmpty>{!editable ? 'No venues configured.' : savedRoles.length
             ? 'Add a venue to set its capacity.' : studentOnly ? 'Student registration is unavailable.' : 'Add a participant role before adding a venue.'}</SetupEmpty>}
           {venueRows.map(venue => {
-            if (venueEditor && (!venue || venue.id === venueEditor.values.id)) {
-              const total = Number(venueEditor.values.capacity);
-              const studentLimit = Math.max(0, total - otherAllocated);
-              const studentSeats = savedRoles.reduce((sum, role) => sum + Number(venueEditor.values[`cap-${role.id}`] || 0), 0);
-              const studentId = studentOnly && savedRoles.length === 1 ? savedRoles[0].id : undefined;
-              const allStudentSeats = sharedVenueCapacity && studentId && otherAllocated === 0
-                && (!venue || venue.role_caps[studentId] === venue.capacity);
-              const exceedsCapacity = !allStudentSeats && studentOnly && total > 0 && studentSeats > studentLimit;
-              const affected = total > 0
-                ? (sessionsByVenue.get(venueEditor.values.id) ?? []).filter(session => session.capacity > total) : [];
-              const canResize = !sharedVenueCapacity && venue && studentId && otherAllocated === 0 && studentSeats > 0
-                && /^\d{1,9}$/.test(venueEditor.values[`cap-${studentId}`] || '')
-                && /^\d{1,9}$/.test(venueEditor.values.capacity)
-                && affected.length > 0 && affected.every(session =>
-                  Object.keys(session.role_caps ?? {}).length === 1 && (session.role_caps[studentId] ?? 0) > 0);
-              const studentTarget = Math.min(studentSeats, studentLimit);
-              const resize: VenueResize | undefined = canResize ? {
-                role_caps: { [studentId]: studentTarget },
-                expected_venue: { name: venue.name, capacity: venue.capacity, role_caps: venue.role_caps },
-                affected_sessions: Object.fromEntries(affected.map(({ id, capacity, role_caps }) => [id, { capacity, role_caps }])),
-              } : undefined;
-              const largerSession = affected[0];
-              const cannotSave = busy || (!resize && (exceedsCapacity || (!sharedVenueCapacity && !!largerSession)));
-              return <View key={venueEditor.values.id} style={setupStyles.editor}>
-                {field('name', 'Venue name')}{field('capacity', 'Total venue capacity', true)}
-                {!studentOnly && <SettingsHeading icon={Users} title="Role capacities" />}
-                {!allStudentSeats && savedRoles.map(role => field(`cap-${role.id}`, `${role.name} capacity`, true))}
-                {otherAllocated > 0 && <Text style={registration.detail}>{otherAllocated} seats in existing allocations</Text>}
-                {sharedVenueCapacity && <Text style={registration.detail}>
-                  {allStudentSeats ? 'Each session in this venue uses this seat limit for students.' : 'Each session in this venue uses these seat and role limits.'}
-                </Text>}
-                {studentOnly && total > 0 && !resize && !allStudentSeats && <Text accessibilityRole={exceedsCapacity ? 'alert' : undefined}
-                  style={exceedsCapacity ? styles.error : registration.detail}>
-                  {exceedsCapacity ? `Student capacity cannot exceed ${studentLimit.toLocaleString()} seats.`
-                    : `Up to ${studentLimit.toLocaleString()} seats can be allocated to students.`}
-                </Text>}
-                {resize && <View style={setupStyles.capacitySummary}>
-                  <Text style={registration.detail}>Saving will set the venue’s Student allocation to {studentTarget.toLocaleString()} seats and lower these session limits.</Text>
-                  {affected.map(session => <Text key={session.id} style={registration.detail}>
-                    {session.title} · {session.capacity.toLocaleString()} → {total.toLocaleString()} seats
-                  </Text>)}
-                </View>}
-                {largerSession && !resize && !sharedVenueCapacity && <Text accessibilityRole="alert" style={styles.error}>
-                  In Event schedule, lower {largerSession.title} from {largerSession.capacity.toLocaleString()} to {total.toLocaleString()} seats or fewer before saving this venue.
-                </Text>}
-                <View style={registration.line}>
-                  <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: cannotSave }}
-                    style={[registration.save, cannotSave && registration.inactive]}
-                    disabled={cannotSave} onPress={() => save(allStudentSeats ? {
-                      ...venueEditor, values: { ...venueEditor.values, [`cap-${studentId}`]: venueEditor.values.capacity },
-                    } : venueEditor, resize)}>
-                    <Text style={theme.saveButtonText}>{resize ? 'Save venue and sessions' : 'Save venue'}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity accessibilityRole="button" style={registration.iconButton} disabled={busy} onPress={() => setEditor(null)}>
-                    <Text style={registration.detail}>Cancel</Text></TouchableOpacity>
-                </View>
-              </View>;
-            }
-            if (!venue) return null;
             const allocated = Object.values(venue.role_caps).reduce((sum, seats) => sum + seats, 0);
             const held = hiddenRoles.reduce((sum, role) => sum + (venue.role_caps[role.id] ?? 0), 0);
-            const sessions = sessionsByVenue.get(venue.id) ?? [];
+            const linkedCount = (sessionsByVenue.get(venue.id) ?? []).length;
             return <View key={venue.id} style={[setupStyles.row, setupStyles.venue]}>
               <View style={registration.line}><View style={registration.copy}>
                 <Text style={registration.title}>{venue.name}</Text>
-                <Text style={registration.detail}>{venue.capacity.toLocaleString()} seats total</Text>
+                <View style={registration.quotas}>
+                  <Text style={registration.detail}>{venue.capacity.toLocaleString()} seats total</Text>
+                  {linkedCount > 0 && <Text style={registration.detail}>· {linkedCount} {linkedCount === 1 ? 'session' : 'sessions'}</Text>}
+                </View>
               </View>
               {editable && <EditControl label={`Edit ${venue.name}`} disabled={busy || !!editor} onPress={() => setEditor({ action: 'venue', values: {
                 id: venue.id, name: venue.name, capacity: String(venue.capacity), ...capacityValues(venue.role_caps),
@@ -758,39 +837,12 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                   <Text key={role.id} style={registration.quota}>{role.name} · {venue.role_caps[role.id]}</Text>)}
                 {held > 0 && <Text style={registration.quota}>Existing allocations · {held}</Text>}
               </View>
-              {sessions.length > 0 && <View style={setupStyles.venueSessions}>
-                {sessions.map(session => {
-                  const checkedIn = session.checkins?.[0]?.count ?? (session.checkins ? 0 : null);
-                  const full = checkedIn !== null && checkedIn >= session.capacity;
-                  const date = localDateTime(session.starts_at, 'Asia/Manila');
-                  return <View key={session.id} style={setupStyles.capacitySummary}>
-                    <View style={registration.line}>
-                      <Text style={[registration.title, registration.copy]}>{session.title}</Text>
-                      {sharedVenueCapacity && editable && <EditControl label={`Edit ${session.title}`}
-                        disabled={busy || !!editor} onPress={() => editSession(date.slice(0, 10), session)} />}
-                    </View>
-                    <Text style={registration.detail}>{dayLabel(date.slice(0, 10))} · {date.slice(11)}</Text>
-                    {checkedIn === null ? <Text style={registration.detail}>{session.capacity.toLocaleString()} session seats</Text> : <>
-                      <View style={registration.quotas}>
-                        <Text style={registration.detail}>{checkedIn} / {session.capacity} checked in</Text>
-                        <Text style={[registration.detail, { color: full ? palette.amber.ink : palette.emerald.ink }]}>
-                          {full ? 'Full' : `${session.capacity - checkedIn} seats left`}
-                        </Text>
-                      </View>
-                      <CapacityMeter used={checkedIn} total={session.capacity} color={full ? palette.amber.ink : palette.emerald.ink} />
-                    </>}
-                  </View>;
-                })}
-              </View>}
             </View>;
           })}
         </Card>}
-        {!isSetup && centralAttendanceUrl && <Card tone={palette.amber} title="Central student check-in" icon={QrCode}>
-          <Text style={registration.detail}>Use this QR at the attendance desk on every event day.</Text>
-          <FormLink label="Central student check-in" value={centralAttendanceUrl} qr={centralAttendanceUrl}
-            onPress={url => showQr(url, 'Central student check-in', 'student-checkin')} />
-        </Card>}
-        <Card setup={isSetup} tone={palette.amber} title={isSetup ? "Event schedule" : "Attendance sessions"} icon={Calendar}>
+        <Card setup={isSetup} collapsible
+          summary={selected.sessions.length ? `${visibleDays.length} ${visibleDays.length === 1 ? 'day' : 'days'} · ${selected.sessions.length} ${selected.sessions.length === 1 ? 'session' : 'sessions'}` : 'No sessions yet'}
+          tone={palette.amber} title={isSetup ? "Event schedule" : "Attendance sessions"} icon={Calendar}>
           {!isSetup && !selected.sessions.length && <Text style={registration.detail}>Add sessions in Setup first.</Text>}
           {visibleDays.length > 1 && <View accessibilityRole="tablist" style={registration.dayPicker}>
             {visibleDays.map(day => <TouchableOpacity key={day} accessibilityRole="tab"
@@ -800,52 +852,100 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
               <Text style={[registration.addText, day === activeDay && !isSetup && { color: palette.amber.ink }]}>{new Date(day + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</Text>
             </TouchableOpacity>)}
           </View>}
+          {selected.venues.length > 1 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={registration.venueFilterScroll}>
+              <TouchableOpacity hitSlop={touchHitSlop} accessibilityRole="button" accessibilityState={{ selected: !activeVenueId }}
+                onPress={() => setChosenVenueId(null)}
+                style={[registration.venueFilterChip, !activeVenueId && registration.venueFilterChipActive]}>
+                <Text style={[registration.venueFilterText, !activeVenueId && registration.venueFilterTextActive]}>All venues</Text>
+              </TouchableOpacity>
+              {selected.venues.map(venue => {
+                const active = activeVenueId === venue.id;
+                return <TouchableOpacity key={venue.id} hitSlop={touchHitSlop} accessibilityRole="button" accessibilityState={{ selected: active }}
+                  onPress={() => setChosenVenueId(venue.id)}
+                  style={[registration.venueFilterChip, active && registration.venueFilterChipActive]}>
+                  <Text style={[registration.venueFilterText, active && registration.venueFilterTextActive]}>{venue.name}</Text>
+                </TouchableOpacity>;
+              })}
+            </ScrollView>
+          )}
           {activeDay && <View style={registration.item}>
               <Text accessibilityRole="header" style={isSetup ? setupStyles.dayTitle : registration.day}>{dayLabel(activeDay)}</Text>
-              {!visibleSessions.length && (isSetup ? <SetupEmpty>{!editable ? 'No sessions on this day.' : selected.venues.length
+              {!visibleSessions.length && (isSetup ? <SetupEmpty>{!editable ? 'No sessions on this day.' : activeVenueId
+                ? 'No sessions in this venue on this day.' : selected.venues.length
                 ? 'No sessions on this day yet.' : 'Add a venue before scheduling a session.'}</SetupEmpty>
-                : <Text style={registration.detail}>No sessions configured.</Text>)}
+                : <Text style={registration.detail}>{activeVenueId ? 'No sessions in this venue on this day.' : 'No sessions configured.'}</Text>)}
               {visibleSessions.map(session => {
                 const start = localDateTime(session.starts_at, 'Asia/Manila');
                 const end = localDateTime(session.ends_at, 'Asia/Manila');
+                const capacity = session.capacity ?? 0;
+                const checkedIn = session.checkins?.[0]?.count ?? (session.checkins ? 0 : null);
+                const full = checkedIn !== null && capacity > 0 && checkedIn >= capacity;
+                const fillPct = checkedIn !== null && capacity > 0 ? Math.min(100, Math.round((checkedIn / capacity) * 100)) : 0;
+                const barColor = full || fillPct >= 95 ? palette.rose.ink : fillPct >= 80 ? palette.amber.ink : palette.emerald.ink;
+                const venueName = selected.venues.find(venue => venue.id === session.venue_id)?.name;
                  const manualAttendance = session.attendance_open_override != null;
                  const attendanceOpen = session.attendance_open_override ?? (
                    selected.event.lifecycle === 'active' && now >= Date.parse(session.checkin_opens_at) && now < Date.parse(session.ends_at)
                  );
                 return (
-                  <View key={session.id} style={isSetup ? setupStyles.session : [registration.panel, registration.item]}>
-                    <View style={registration.line}><View style={registration.copy}>
-                      <Text style={registration.title}>{session.title}</Text>
-                      <Text style={registration.detail}>{selected.venues.find(venue => venue.id === session.venue_id)?.name}</Text>
-                    </View>{isSetup && !sharedVenueCapacity && editable && <EditControl label={`Edit ${session.title}`} disabled={busy || !!editor} onPress={() => editSession(activeDay, session)} />}</View>
-                    {isSetup ? <View style={setupStyles.sessionMeta}>
-                      <Clock size={15} color={palette.amber.ink} />
-                      <Text style={registration.detail}>{start.slice(11)} – {end.startsWith(activeDay) ? end.slice(11) : end} · Manila time</Text>
-                      <Text style={registration.quota}>{session.checkins?.[0]?.count ?? 0} / {session.capacity} checked in</Text>
-                    </View> : <>
-                      <Text style={registration.detail}>{start.slice(11)} – {end.startsWith(activeDay) ? end.slice(11) : end}</Text>
-                      <Text style={theme.usageRemaining}>{session.checkins?.[0]?.count ?? 0} / {session.capacity} checked in</Text>
-                    </>}
-                     {!isSetup && editable && <>
-                       <View style={registration.statusRow}>
-                         <View style={registration.copy}>
-                           <Text style={theme.controlLabel}>Attendance</Text>
-                           <Text style={[registration.detail, attendanceOpen ? registration.open : registration.closed]}>
-                             {selected.event.lifecycle === 'draft' && attendanceOpen ? 'Opens when published' : attendanceOpen ? 'Open' : 'Closed'}
-                             {' · '}{manualAttendance ? 'Manual control' : 'Follows schedule'}
-                           </Text>
-                         </View>
-                         <Switch accessibilityLabel={`Attendance for ${session.title}`}
-                           accessibilityState={{ disabled: busy || session.attendance_open_override === undefined, checked: attendanceOpen }}
-                           disabled={busy || session.attendance_open_override === undefined}
-                           value={attendanceOpen} onValueChange={open => setAttendanceStatus(session.id, open)}
-                           trackColor={{ false: '#334155', true: palette.emerald.edge }} />
-                       </View>
-                       {session.attendance_open_override === undefined && <Text style={registration.detail}>This session follows its schedule. Manual controls require a backend update.</Text>}
-                       {manualAttendance && <Action title="Use schedule" disabled={busy} onPress={() => setAttendanceStatus(session.id, null)} />}
-                     </>}
-                    {editable && !centralAttendanceUrl && <FormLink label="Attendance form" value={session.attendance_url} qr={session.attendance_qr_url} onPress={url => showQr(url, session.title, 'session-attendance')} />}
-                    {!isSetup && <ExportControl title="Export session attendance" disabled={busy} onPress={() => void share('attendance', session.id)} />}
+                  <View key={session.id} style={setupStyles.session}>
+                    <View style={registration.line}>
+                      <View style={registration.copy}>
+                        <Text style={registration.title}>{session.title}</Text>
+                        <Text style={registration.detail}>
+                          {[venueName, `${start.slice(11)} – ${end.startsWith(activeDay) ? end.slice(11) : end}`].filter(Boolean).join(' · ')}
+                        </Text>
+                      </View>
+                      {isSetup && editable && <EditControl label={`Edit ${session.title}`} disabled={busy || !!editor} onPress={() => editSession(activeDay, session)} />}
+                      {!isSetup && editable && (
+                        <Switch accessibilityLabel={`Attendance for ${session.title}`}
+                          accessibilityState={{ disabled: busy || session.attendance_open_override === undefined, checked: attendanceOpen }}
+                          disabled={busy || session.attendance_open_override === undefined}
+                          value={attendanceOpen} onValueChange={open => setAttendanceStatus(session.id, open)}
+                          trackColor={{ false: '#334155', true: palette.emerald.edge }} />
+                      )}
+                    </View>
+                    {!isSetup && editable && (
+                      <Text style={[registration.detail, attendanceOpen ? registration.open : registration.closed]}>
+                        {selected.event.lifecycle === 'draft' && attendanceOpen ? 'Opens when published' : attendanceOpen ? 'Open' : 'Closed'}
+                        {' · '}{manualAttendance ? 'Manual control' : 'Follows schedule'}
+                      </Text>
+                    )}
+                    {!isSetup && editable && session.attendance_open_override === undefined && (
+                      <Text style={registration.detail}>This session follows its schedule. Manual controls require a backend update.</Text>
+                    )}
+                    {checkedIn === null ? (capacity > 0 && <Text style={registration.detail}>{capacity.toLocaleString()} session seats</Text>) : <View style={setupStyles.capacitySummary}>
+                      <View style={registration.quotas}>
+                        <Text style={registration.detail}>{checkedIn} / {capacity} checked in</Text>
+                        <Text style={[registration.detail, { color: full ? palette.rose.ink : palette.emerald.ink }]}>
+                          {full ? 'Full' : `${Math.max(0, capacity - checkedIn)} seats left`}
+                        </Text>
+                      </View>
+                      <CapacityMeter used={checkedIn} total={capacity} color={barColor} />
+                    </View>}
+                    <View style={registration.sessionActionBar}>
+                      {editable && <FormLink label="Attendance form" value={session.attendance_url} qr={session.attendance_qr_url} onPress={url => showQr(url, session.title, 'session-attendance')} />}
+                      {!isSetup && editable && selected.google_forms_registration_url &&
+                        <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Staff check-in for ${session.title}`}
+                          style={[registration.exportPill, (busy || !attendanceOpen || selected.event.lifecycle !== 'active') && registration.inactive]}
+                          disabled={busy || !attendanceOpen || selected.event.lifecycle !== 'active'}
+                          onPress={() => setStaffCheckin({ session, identity: '' })}>
+                          <ClipboardCheck size={15} color={palette.blue.ink} />
+                          <Text style={registration.exportPillText}>Staff check-in</Text>
+                        </TouchableOpacity>}
+                      {!isSetup && (
+                        <TouchableOpacity style={registration.exportPill} accessibilityRole="button" disabled={busy} onPress={() => void share('attendance', session.id)}>
+                          <Download size={15} color={palette.blue.ink} />
+                          <Text style={registration.exportPillText}>Export session attendance</Text>
+                        </TouchableOpacity>
+                      )}
+                      {!isSetup && editable && manualAttendance && (
+                        <TouchableOpacity style={registration.exportPill} accessibilityRole="button" disabled={busy} onPress={() => setAttendanceStatus(session.id, null)}>
+                          <Text style={registration.exportPillText}>Use schedule</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
                 );
               })}
@@ -855,56 +955,468 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           {isSetup && editable && <Action add title="Add event day" disabled={busy || !!editor}
             onPress={() => setDatePicker({ key: 'add-day', mode: 'date' })} />}
         </Card>
-        {!isSetup && editable && !centralAttendanceUrl && <FormBuilderCard tone={palette.amber} title="Attendance Form Builder" action="Design Attendance Form"
+        {!isSetup && editable && <FormBuilderCard tone={palette.amber} title="Attendance Form Builder"
+          summary={`${attendanceSessions.length} ${attendanceSessions.length === 1 ? 'session' : 'sessions'}`}
+          action="Design Attendance Form"
           prompt="Choose a session" empty="Add a session in Setup to design its attendance form."
           disabled={busy} choices={sessionFormChoices('attendance')} />}
-        {!isSetup && <Card tone={palette.amber} title="Attendance Records" icon={ClipboardCheck}>
+        {!isSetup && <Card collapsible summary="Export all check-ins" tone={palette.amber} title="Attendance Records" icon={ClipboardCheck}>
           <ExportControl title="Export all attendance" disabled={busy} onPress={() => void share('attendance')} />
         </Card>}
       </>}
       {activeTab === 'post-event' && <>
-        {editable && <FormBuilderCard tone={palette.violet} title="Eval Form Builder" action="Design Evaluation Form"
+        {editable && <FormBuilderCard tone={palette.violet} title="Eval Form Builder"
+          summary={`${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}`}
+          action="Design Evaluation Form"
           prompt="Choose a session" empty="Add a session in Setup to design its evaluation form."
           choices={sessionFormChoices('evaluation')} />}
-        <Card tone={palette.violet} title="Evaluation Forms" icon={Star}>
+        <Card collapsible summary={`${sessions.filter(s => s.feedback_url).length} of ${sessions.length} linked`} tone={palette.violet} title="Evaluation Forms" icon={Star}>
         {!selected.sessions.length && <Text style={styles.label}>Add a session in Setup to configure its feedback form.</Text>}
-        {selected.sessions.map(session => <View key={session.id} style={[registration.compactRow, registration.item]}>
-          <Text style={theme.controlLabel}>{session.title}</Text>
-          <FormLink label="Optional feedback form" value={session.feedback_url} qr={editable ? session.feedback_qr_url : null} onPress={url => showQr(url, session.title + ' feedback', 'session-eval')} />
-          {editable && <Action title="Edit feedback link" onPress={() => setEditor({ action: 'feedback', values: {
-            id: session.id, feedback_url: session.feedback_url || '',
-          } })} />}
-        </View>)}
+        {visibleDays.length > 1 && <View accessibilityRole="tablist" style={registration.dayPicker}>
+          {visibleDays.map(day => <TouchableOpacity key={day} accessibilityRole="tab"
+            accessibilityLabel={dayLabel(day)} accessibilityState={{ selected: day === activeDay }}
+            style={[registration.dayButton, day === activeDay && { borderColor: palette.violet.edge, backgroundColor: palette.violet.surface }]}
+            onPress={() => setChosenDay(day)}>
+            <Text style={[registration.addText, day === activeDay && { color: palette.violet.ink }]}>{new Date(day + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</Text>
+          </TouchableOpacity>)}
+        </View>}
+        {selected.venues.length > 1 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={registration.venueFilterScroll}>
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected: !activeVenueId }}
+              onPress={() => setChosenVenueId(null)}
+              style={[registration.venueFilterChip, !activeVenueId && registration.venueFilterChipActive]}>
+              <Text style={[registration.venueFilterText, !activeVenueId && registration.venueFilterTextActive]}>All venues</Text>
+            </TouchableOpacity>
+            {selected.venues.map(venue => {
+              const active = activeVenueId === venue.id;
+              return <TouchableOpacity key={venue.id} accessibilityRole="button" accessibilityState={{ selected: active }}
+                onPress={() => setChosenVenueId(venue.id)}
+                style={[registration.venueFilterChip, active && registration.venueFilterChipActive]}>
+                <Text style={[registration.venueFilterText, active && registration.venueFilterTextActive]}>{venue.name}</Text>
+              </TouchableOpacity>;
+            })}
+          </ScrollView>
+        )}
+        <View style={registration.item}>
+          {feedbackSessions.map(session => {
+            const venueName = selected.venues.find(venue => venue.id === session.venue_id)?.name;
+            const start = localDateTime(session.starts_at, 'Asia/Manila');
+            return <View key={session.id} style={setupStyles.session}>
+              <View style={registration.line}>
+                <View style={registration.copy}>
+                  <Text style={registration.title}>{session.title}</Text>
+                  <Text style={registration.detail}>{[venueName, start.slice(11)].filter(Boolean).join(' · ')}</Text>
+                </View>
+                {editable && <EditControl label={`Edit ${session.title} feedback link`} disabled={busy || !!editor} onPress={() => setEditor({ action: 'feedback', values: {
+                  id: session.id, feedback_url: session.feedback_url || '',
+                } })} />}
+              </View>
+              <FormLink label="Optional feedback form" value={session.feedback_url} qr={editable ? session.feedback_qr_url : null} onPress={url => showQr(url, session.title + ' feedback', 'session-eval')} />
+            </View>;
+          })}
+          {!!selected.sessions.length && !feedbackSessions.length && (
+            <Text style={registration.detail}>No sessions match this day and venue.</Text>
+          )}
+        </View>
         </Card>
-        <Card tone={palette.violet} title="Feedback responses" icon={Download}>
+        <Card collapsible summary="Export CSV" tone={palette.violet} title="Feedback responses" icon={Download}>
         <Action title="Export feedback" disabled={busy} onPress={() => void share('feedback')} />
         </Card>
       </>}
-      {isSetup && editable && <Card setup title="Event status" icon={ClipboardCheck}>
-        <Text style={[setupStyles.status, selected.event.lifecycle === 'draft'
-          ? { color: palette.amber.ink, backgroundColor: palette.amber.surface }
-          : { color: palette.emerald.ink, backgroundColor: palette.emerald.surface }]}>
-          {selected.event.lifecycle === 'draft' ? 'Draft' : 'Published'}
-        </Text>
+      {isSetup && editable && <View style={setupStyles.statusBar}>
+        <View style={setupStyles.statusTop}>
+          <Text accessibilityRole="header" style={eventLayout.sectionTitle}>Event status</Text>
+          <Text style={[setupStyles.status, selected.event.lifecycle === 'draft'
+            ? { color: palette.amber.ink, backgroundColor: palette.amber.surface }
+            : { color: palette.emerald.ink, backgroundColor: palette.emerald.surface }]}>
+            {selected.event.lifecycle === 'draft' ? 'Draft' : 'Published'}
+          </Text>
+        </View>
         {selected.event.lifecycle === 'draft'
           ? <><Text style={setupStyles.description}>Publishing makes the scheduled check-in and feedback forms available during their windows.</Text>
             <SaveSettings title="Publish event" disabled={busy || !!editor} onPress={() => setLifecycle('publish')} /></>
           : <Action title="Archive event" disabled={busy || !!editor} onPress={() => setLifecycle('archive')} />}
-      </Card>}
+      </View>}
     </>}
-      <DateTimePickerModal themeVariant="dark" isVisible={Boolean(datePicker)} mode={datePicker?.mode ?? 'date'} date={initialDate}
-        onCancel={() => setDatePicker(null)} onConfirm={date => {
-          if (!datePicker) return;
-          setDatePicker(null);
-          if (datePicker.key === 'add-day') {
-            const day = calendarDay(date);
-            if (!sessionDays.includes(day)) setAddedDays(current => [...current, day]);
-            setChosenDay(day);
-            return;
-          }
-          const time = [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
-          const day = datePicker.mode === 'time' ? (pickedValue || values.day).slice(0, 10) : calendarDay(date);
-          updateField(datePicker.key, datePicker.mode === 'date' ? day : `${day} ${time}`);
-        }} />
+
+      {staffCheckin && <Modal visible transparent animationType="slide" onRequestClose={() => !busy && setStaffCheckin(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
+          <View style={setupStyles.sheetContainer} accessibilityViewIsModal>
+            <View style={setupStyles.sheetHeader}>
+              <View style={registration.copy}>
+                <Text accessibilityRole="header" style={setupStyles.sheetTitle}>Staff check-in</Text>
+                <Text style={setupStyles.sheetSub}>{staffCheckin.session.title}</Text>
+              </View>
+              <TouchableOpacity accessibilityRole="button" disabled={busy}
+                onPress={() => setStaffCheckin(null)} style={setupStyles.sheetCloseBtn}>
+                <Text style={setupStyles.sheetCloseText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={setupStyles.sheetBody}>
+              <Text style={registration.detail}>Confirm the participant’s identity in person.</Text>
+              <TextInput accessibilityLabel="Student number or registration email" placeholder="Student number or registration email"
+                placeholderTextColor={palette.muted} editable={!busy} autoCapitalize="none" autoCorrect={false} maxLength={254}
+                style={theme.input} value={staffCheckin.identity} onChangeText={identity =>
+                  setStaffCheckin({ session: staffCheckin.session, identity })} />
+              {!!staffCheckin.error && <Text accessibilityRole="alert" style={styles.error}>{staffCheckin.error}</Text>}
+              {!!staffCheckin.receipt && <Text accessibilityRole="alert" style={[registration.detail, registration.open]}>
+                {staffCheckin.receipt}
+              </Text>}
+              <SaveSettings title="Record check-in" disabled={busy || !staffCheckin.identity.trim()}
+                onPress={() => void recordStaffCheckin()} />
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>}
+
+      {/* Focused Venue Editor Sheet */}
+      {venueEditor && (() => {
+        const venue = selected?.venues.find(item => item.id === venueEditor.values.id);
+        const total = Number(venueEditor.values.capacity) || 0;
+        const studentLimit = Math.max(0, total - otherAllocated);
+        const studentSeats = savedRoles.reduce((sum, role) => sum + Number(venueEditor.values[`cap-${role.id}`] || 0), 0);
+        const studentId = studentOnly && savedRoles.length === 1 ? savedRoles[0].id : undefined;
+        const allStudentSeats = sharedVenueCapacity && studentId && otherAllocated === 0
+          && (!venue || venue.role_caps[studentId] === venue.capacity);
+        const exceedsCapacity = !allStudentSeats && studentOnly && total > 0 && studentSeats > studentLimit;
+        const affected = total > 0
+          ? (sessionsByVenue.get(venueEditor.values.id) ?? []).filter(session => session.capacity > total) : [];
+        const canResize = !sharedVenueCapacity && venue && studentId && otherAllocated === 0 && studentSeats > 0
+          && /^\d{1,9}$/.test(venueEditor.values[`cap-${studentId}`] || '')
+          && /^\d{1,9}$/.test(venueEditor.values.capacity)
+          && affected.length > 0 && affected.every(session =>
+            Object.keys(session.role_caps ?? {}).length === 1 && (session.role_caps[studentId] ?? 0) > 0);
+        const studentTarget = Math.min(studentSeats, studentLimit);
+        const resize: VenueResize | undefined = canResize ? {
+          role_caps: { [studentId]: studentTarget },
+          expected_venue: { name: venue.name, capacity: venue.capacity, role_caps: venue.role_caps },
+          affected_sessions: Object.fromEntries(affected.map(({ id, capacity, role_caps }) => [id, { capacity, role_caps }])),
+        } : undefined;
+        const largerSession = affected[0];
+        const cannotSave = busy || (!resize && (exceedsCapacity || (!sharedVenueCapacity && !!largerSession)));
+        const liveAllocated = (allStudentSeats ? total : studentSeats) + otherAllocated;
+        const overTotal = total > 0 && liveAllocated > total;
+
+        return (
+          <Modal visible transparent animationType="slide" onRequestClose={() => !busy && setEditor(null)}>
+            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
+              <View style={setupStyles.sheetContainer}>
+                <View style={setupStyles.sheetHeader}>
+                  <View style={registration.copy}>
+                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>{venue ? `Edit ${venue.name}` : 'Add venue'}</Text>
+                    <Text style={setupStyles.sheetSub}>Set total seating and role allocations</Text>
+                  </View>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close venue editor" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCloseBtn}>
+                    <Text style={setupStyles.sheetCloseText}>Close</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={setupStyles.sheetBody}>
+                  {field('name', 'Venue name')}
+                  {field('capacity', 'Total venue capacity', true)}
+
+                  {total > 0 && (
+                    <View style={setupStyles.allocPreview}>
+                      <View style={registration.quotas}>
+                        <Text style={registration.detail}>{liveAllocated.toLocaleString()} allocated</Text>
+                        <Text style={[registration.detail, { color: overTotal ? palette.rose.ink : palette.emerald.ink }]}>
+                          {overTotal ? `${(liveAllocated - total).toLocaleString()} over limit` : `${Math.max(0, total - liveAllocated).toLocaleString()} unallocated`}
+                        </Text>
+                      </View>
+                      <CapacityMeter used={liveAllocated} total={total} color={overTotal ? palette.rose.ink : palette.violet.ink} />
+                    </View>
+                  )}
+
+                  {!studentOnly && <SettingsHeading icon={Users} title="Role capacities" />}
+                  {!allStudentSeats && savedRoles.map(role => field(`cap-${role.id}`, `${role.name} capacity`, true))}
+                  {otherAllocated > 0 && <Text style={registration.detail}>{otherAllocated} seats in existing allocations</Text>}
+                  {sharedVenueCapacity && <Text style={registration.detail}>
+                    {allStudentSeats ? 'Each session in this venue uses this seat limit for students.' : 'Each session in this venue uses these seat and role limits.'}
+                  </Text>}
+                  {studentOnly && total > 0 && !resize && !allStudentSeats && <Text accessibilityRole={exceedsCapacity ? 'alert' : undefined}
+                    style={exceedsCapacity ? styles.error : registration.detail}>
+                    {exceedsCapacity ? `Student capacity cannot exceed ${studentLimit.toLocaleString()} seats.`
+                      : `Up to ${studentLimit.toLocaleString()} seats can be allocated to students.`}
+                  </Text>}
+                  {resize && <View style={setupStyles.allocPreview}>
+                    <Text style={registration.detail}>Saving will set the venue’s Student allocation to {studentTarget.toLocaleString()} seats and lower these session limits.</Text>
+                    {affected.map(session => <Text key={session.id} style={registration.detail}>
+                      {session.title} · {session.capacity.toLocaleString()} → {total.toLocaleString()} seats
+                    </Text>)}
+                  </View>}
+                  {largerSession && !resize && !sharedVenueCapacity && <Text accessibilityRole="alert" style={styles.error}>
+                    In Event schedule, lower {largerSession.title} from {largerSession.capacity.toLocaleString()} to {total.toLocaleString()} seats or fewer before saving this venue.
+                  </Text>}
+                </ScrollView>
+
+                <View style={setupStyles.sheetFooter}>
+                  <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCancelBtn}>
+                    <Text style={setupStyles.sheetCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: cannotSave }}
+                    style={[setupStyles.sheetSaveBtn, cannotSave && registration.inactive]}
+                    disabled={cannotSave} onPress={() => save(allStudentSeats ? {
+                      ...venueEditor, values: { ...venueEditor.values, [`cap-${studentId}`]: venueEditor.values.capacity },
+                    } : venueEditor, resize)}>
+                    <Save color="white" size={17} />
+                    <Text style={setupStyles.sheetSaveText}>{resize ? 'Save venue and sessions' : 'Save venue'}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </KeyboardAvoidingView>
+          </Modal>
+        );
+      })()}
+
+      {/* Focused Session Editor Sheet */}
+      {sessionEditor && (() => {
+        const existingSession = selected?.sessions.find(session => session.id === sessionEditor.values.id);
+        const checkedInCount = existingSession?.checkins?.[0]?.count ?? 0;
+        const advSummary = [
+          sessionEditor.values.checkin_opens_at ? `Check-in ${sessionEditor.values.checkin_opens_at.slice(11)}` : 'Check-in at start',
+          sessionEditor.values.walkins_open_at ? `Walk-ins ${sessionEditor.values.walkins_open_at.slice(11)}` : 'No walk-ins',
+          Number(sessionEditor.values.reserved_students) > 0 ? `${sessionEditor.values.reserved_students} reserved` : null,
+          sessionEditor.values.attendance_url ? 'Custom form link' : null,
+        ].filter(Boolean).join(' · ');
+
+        return (
+          <Modal visible transparent animationType="slide" onRequestClose={() => !busy && setEditor(null)}>
+            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
+              <View style={setupStyles.sheetContainer}>
+                <View style={setupStyles.sheetHeader}>
+                  <View style={registration.copy}>
+                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>{existingSession ? 'Edit session' : 'New session'}</Text>
+                    <Text style={setupStyles.sheetSub}>{dayLabel(sessionEditor.values.day)} · Manila time</Text>
+                  </View>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close session editor" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCloseBtn}>
+                    <Text style={setupStyles.sheetCloseText}>Close</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={setupStyles.sheetBody}>
+                  {isSetup && <>
+                    {field('title', 'Session title')}
+                    <View>
+                      <Text style={theme.label}>Venue</Text>
+                      <View style={setupStyles.venueChips}>
+                        {selected?.venues.map(venue => {
+                          const chosen = sessionEditor.values.venue_id === venue.id;
+                          return <TouchableOpacity key={venue.id} accessibilityRole="radio" accessibilityState={{ checked: chosen }}
+                            disabled={busy} style={[setupStyles.venueChip, chosen && setupStyles.venueChipActive]}
+                            onPress={() => !chosen && setEditor({ ...sessionEditor, values: {
+                              ...Object.fromEntries(Object.entries(sessionEditor.values).filter(([key]) => !key.startsWith('cap-'))),
+                              venue_id: venue.id, capacity: String(venue.capacity),
+                              ...capacityValues(Object.fromEntries(savedRoles.filter(role => role.id in venue.role_caps)
+                                .map(role => [role.id, venue.role_caps[role.id]]))),
+                            } })}>
+                            <Text style={[setupStyles.venueChipText, chosen && setupStyles.venueChipTextActive]}>
+                              {chosen ? '✓ ' : ''}{venue.name}
+                            </Text>
+                          </TouchableOpacity>;
+                        })}
+                      </View>
+                    </View>
+                  </>}
+
+                  <View style={setupStyles.twoCol}>
+                    <View style={setupStyles.col}>{dateField('starts_at', 'Session starts', 'time')}</View>
+                    <View style={setupStyles.col}>{dateField('ends_at', 'Session ends', 'time')}</View>
+                  </View>
+
+                  {isSetup && (
+                    <View style={setupStyles.allocPreview}>
+                      <View style={registration.quotas}>
+                        <Text style={theme.label}>{sharedVenueCapacity ? 'Session seating' : 'Session capacity'}</Text>
+                        <Text style={registration.detail}>Checked in: {checkedInCount}</Text>
+                      </View>
+                      {sharedVenueCapacity ? <Text style={registration.detail}>
+                        {sessionVenue ? `${sessionVenue.capacity.toLocaleString()} seats from ${sessionVenue.name}` : 'Choose a venue to set the seat limit.'}
+                      </Text> : <>
+                        {field('capacity', 'Total capacity', true)}
+                        {savedRoles.map(role => field(`cap-${role.id}`, `${role.name} capacity`, true))}
+                        {otherAllocated > 0 && <Text style={registration.detail}>{otherAllocated} seats in existing allocations</Text>}
+                      </>}
+                    </View>
+                  )}
+
+                  <TouchableOpacity accessibilityRole="button" aria-expanded={showSessionAdvanced}
+                    onPress={() => setShowSessionAdvanced(value => !value)} style={setupStyles.advancedToggle}>
+                    <View style={registration.copy}>
+                      <Text style={setupStyles.advancedTitle}>Advanced check-in &amp; links</Text>
+                      <Text style={setupStyles.advancedSub} numberOfLines={1}>{advSummary}</Text>
+                    </View>
+                    <ChevronRight color={palette.muted} size={18} style={showSessionAdvanced ? { transform: [{ rotate: '90deg' }] } : undefined} />
+                  </TouchableOpacity>
+
+                  {showSessionAdvanced && (
+                    <View style={setupStyles.advancedBody}>
+                      <View style={setupStyles.twoCol}>
+                        <View style={setupStyles.col}>{dateField('checkin_opens_at', 'Check-in opens', 'time', 'At start')}</View>
+                        <View style={setupStyles.col}>{dateField('walkins_open_at', 'Walk-ins open', 'time', 'No walk-ins')}</View>
+                      </View>
+                      {isSetup && field('reserved_students', 'Seats protected for pre-registered students', true)}
+                      {field('attendance_url', 'Attendance form URL (optional)')}
+                    </View>
+                  )}
+                </ScrollView>
+
+                <View style={setupStyles.sheetFooter}>
+                  <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCancelBtn}>
+                    <Text style={setupStyles.sheetCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: busy || (sharedVenueCapacity && !sessionVenue) }}
+                    disabled={busy || (sharedVenueCapacity && !sessionVenue)}
+                    style={[setupStyles.sheetSaveBtn, (busy || (sharedVenueCapacity && !sessionVenue)) && registration.inactive]}
+                    onPress={() => save(sessionEditor)}>
+                    <Save color="white" size={17} />
+                    <Text style={setupStyles.sheetSaveText}>Save session</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+              {datePickerModal}
+            </KeyboardAvoidingView>
+          </Modal>
+        );
+      })()}
+
+      {/* Focused Feedback Link Editor Sheet */}
+      {feedbackEditor && (
+        <Modal visible transparent animationType="slide" onRequestClose={() => !busy && setEditor(null)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
+            <View style={setupStyles.sheetContainer}>
+              <View style={setupStyles.sheetHeader}>
+                <View style={registration.copy}>
+                  <Text accessibilityRole="header" style={setupStyles.sheetTitle}>Session feedback</Text>
+                  <Text style={setupStyles.sheetSub}>Set or update the feedback form link</Text>
+                </View>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close feedback editor" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCloseBtn}>
+                  <Text style={setupStyles.sheetCloseText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={setupStyles.sheetBody}>
+                {field('feedback_url', 'Optional feedback form URL')}
+              </View>
+              <View style={setupStyles.sheetFooter}>
+                <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCancelBtn}>
+                  <Text style={setupStyles.sheetCancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity accessibilityRole="button" disabled={busy} style={[setupStyles.sheetSaveBtn, busy && registration.inactive]} onPress={() => save(feedbackEditor)}>
+                  <Save color="white" size={17} />
+                  <Text style={setupStyles.sheetSaveText}>Save feedback link</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+      )}
+
+      {/* Focused Participant Records Sheet */}
+      {participants && activeTab === 'pre-reg' && (() => {
+        const normalizedQuery = participantQuery.trim().toLowerCase();
+        const filteredPeople = participants.people.filter(person => {
+          const sourceNorm = (person.source || '').toLowerCase();
+          if (participantSource === 'pre-reg' && sourceNorm.includes('walk')) return false;
+          if (participantSource === 'walk-in' && !sourceNorm.includes('walk')) return false;
+          if (!normalizedQuery) return true;
+          const roleLabel = person.participant_category ?? selected?.roles.find(role => role.id === person.role_id)?.name ?? '';
+          return [person.full_name, person.email, roleLabel, person.participant_category_other]
+            .filter(Boolean)
+            .some(value => String(value).toLowerCase().includes(normalizedQuery));
+        });
+        const closeParticipants = () => {
+          setParticipants(null);
+          setParticipantQuery('');
+          setParticipantSource('all');
+          navigation.setParams({ showParticipants: false });
+        };
+        return (
+          <Modal visible transparent animationType="slide" onRequestClose={() => !busy && closeParticipants()}>
+            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
+              <View style={[setupStyles.sheetContainer, { maxHeight: '92%' }]}>
+                <View style={setupStyles.sheetHeader}>
+                  <View style={registration.copy}>
+                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>Participant records</Text>
+                    <Text style={setupStyles.sheetSub}>
+                      {filteredPeople.length === participants.people.length
+                        ? `${participants.people.length.toLocaleString()} loaded`
+                        : `${filteredPeople.length.toLocaleString()} of ${participants.people.length.toLocaleString()} shown`}
+                    </Text>
+                  </View>
+                  <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={closeParticipants} style={setupStyles.sheetCloseBtn}>
+                    <Text style={setupStyles.sheetCloseText}>Back to event</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={setupStyles.sheetBody}>
+                  <View style={registration.searchBox}>
+                    <TextInput
+                      accessibilityLabel="Search participant records"
+                      placeholder="Search name, email, or category"
+                      placeholderTextColor={palette.muted}
+                      value={participantQuery}
+                      onChangeText={setParticipantQuery}
+                      style={registration.searchInput}
+                      autoCorrect={false}
+                    />
+                    {!!participantQuery && (
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setParticipantQuery('')} style={registration.clearSearch}>
+                        <Text style={registration.addText}>Clear</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <View accessibilityRole="tablist" style={registration.sourceChips}>
+                    {([
+                      { key: 'all', label: 'All' },
+                      { key: 'pre-reg', label: 'Pre-Reg' },
+                      { key: 'walk-in', label: 'Walk-in' },
+                    ] as const).map(option => {
+                      const active = participantSource === option.key;
+                      return <TouchableOpacity key={option.key} accessibilityRole="tab" accessibilityState={{ selected: active }}
+                        onPress={() => setParticipantSource(option.key)}
+                        style={[registration.sourceChip, active && registration.sourceChipActive]}>
+                        <Text style={[registration.sourceChipText, active && registration.sourceChipTextActive]}>{option.label}</Text>
+                      </TouchableOpacity>;
+                    })}
+                  </View>
+                  {!!participants.categories?.length && <>
+                    <Action title={participants.category
+                      ? participantCategoryLabel(participants.category, participants.categoryCounts) : 'Filter by category'}
+                      expanded={showParticipantCategories}
+                      disabled={busy} onPress={() => setShowParticipantCategories(current => !current)} />
+                    {showParticipantCategories && [undefined, ...participants.categories].filter(category => category !== participants.category).map(category =>
+                      <Action key={category ?? 'all'}
+                        title={category ? participantCategoryLabel(category, participants.categoryCounts) : 'All participant categories'} disabled={busy}
+                        onPress={() => void loadParticipants(undefined, category)} />,
+                    )}
+                  </>}
+                  {filteredPeople.map(person => {
+                    const categoryName = person.participant_category ?? selected?.roles.find(role => role.id === person.role_id)?.name;
+                    const isWalkIn = (person.source || '').toLowerCase().includes('walk');
+                    return <View key={person.id} style={registration.personRow}>
+                      <View style={registration.personTop}>
+                        <Text style={registration.personName} numberOfLines={1}>{person.full_name}</Text>
+                        <View style={[registration.sourcePill, isWalkIn ? registration.sourceWalkIn : registration.sourcePreReg]}>
+                          <Text style={[registration.sourcePillText, { color: isWalkIn ? palette.amber.ink : palette.emerald.ink }]}>{person.source}</Text>
+                        </View>
+                      </View>
+                      {!!person.email && <Text style={registration.personMeta} numberOfLines={1}>{person.email}</Text>}
+                      <Text style={registration.personMeta} numberOfLines={2}>
+                        {[categoryName, person.participant_category_other].filter(Boolean).join(' · ')}
+                      </Text>
+                    </View>;
+                  })}
+                  {!filteredPeople.length && <Text style={[registration.detail, { paddingVertical: 16 }]}>
+                    {participants.people.length ? 'No loaded participants match your search.' : participants.category ? 'No registrations in this category.' : 'No registrations yet.'}
+                  </Text>}
+                  {participants.next && <Action title="Load more" disabled={busy}
+                    onPress={() => void loadParticipants(participants.next!, participants.category)} />}
+                </ScrollView>
+              </View>
+            </KeyboardAvoidingView>
+          </Modal>
+        );
+      })()}
+
+      {!sessionEditor && datePickerModal}
   </>;
 }
