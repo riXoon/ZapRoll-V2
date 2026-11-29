@@ -691,6 +691,115 @@ router.post('/:id/roles/:roleId/pre-registration-template', async (req, res) => 
   res.json({ data: { ...template, formId: roleId, type: 'pre-registration', url, shared: !!url, appliedToAllRoles: true } });
 });
 
+function formatSessionDate(iso, timezone) {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone || 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric',
+    }).format(new Date(iso));
+  } catch {
+    return '';
+  }
+}
+
+function formatSessionTime(startsAt, endsAt, timezone) {
+  if (!startsAt) return '';
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone || 'Asia/Manila', hour: 'numeric', minute: '2-digit',
+    });
+    const start = fmt.format(new Date(startsAt));
+    return endsAt ? `${start} – ${fmt.format(new Date(endsAt))}` : start;
+  } catch {
+    return '';
+  }
+}
+
+function resolveTemplatePlaceholders(template, context) {
+  const tokens = {
+    session_title: context.sessionTitle || '',
+    venue: context.venue || '',
+    event_name: context.eventName || '',
+    session_date: formatSessionDate(context.startsAt, context.timezone),
+    session_time: formatSessionTime(context.startsAt, context.endsAt, context.timezone),
+  };
+  const replace = text => (typeof text === 'string'
+    ? text.replace(/\{\{\s*(session_title|venue|event_name|session_date|session_time)\s*\}\}/gi, (_, key) => tokens[key.toLowerCase()] ?? '')
+    : text);
+  return {
+    ...template,
+    title: replace(template.title),
+    questions: template.questions.map(page => ({
+      ...page,
+      title: replace(page.title),
+      description: replace(page.description),
+      questions: page.questions.map(question => ({
+        ...question,
+        label: replace(question.label),
+        ...(Array.isArray(question.options) && { options: question.options.map(replace) }),
+      })),
+    })),
+  };
+}
+
+async function syncUnifiedAttendanceTemplates(event, masterTemplate, targetSessionId = null) {
+  let sessionQuery = db.from('event_schedule')
+    .select('id,title,venue_id,starts_at,ends_at,attendance_url')
+    .eq('event_id', event.id);
+  if (targetSessionId) sessionQuery = sessionQuery.eq('id', targetSessionId);
+  const [sessions, venues] = await Promise.all([
+    result(sessionQuery.order('starts_at')),
+    result(db.from('event_venues').select('id,name').eq('event_id', event.id)),
+  ]);
+  const venueNames = new Map(venues.map(v => [v.id, v.name]));
+  await Promise.all(sessions.map(session => {
+    const resolved = resolveTemplatePlaceholders(masterTemplate, {
+      eventName: event.name,
+      sessionTitle: session.title,
+      venue: venueNames.get(session.venue_id) || '',
+      startsAt: session.starts_at,
+      endsAt: session.ends_at,
+      timezone: event.timezone,
+    });
+    const url = session.attendance_url || formUrl(session.id, 'attendance');
+    const update = { attendance_template: resolved, ...(url && { attendance_url: url }) };
+    return result(db.from('event_schedule').update(update).eq('event_id', event.id).eq('id', session.id));
+  }));
+  return sessions.length;
+}
+
+router.get('/:id/attendance-template', async (req, res) => {
+  const { id } = req.params;
+  const eventRes = await db.from('events').select('id,attendance_template').eq('id', id).maybeSingle();
+  let master = null;
+  if (eventRes.error?.code === '42703' && eventRes.error.message.includes('attendance_template')) {
+    await eventById(id);
+  } else {
+    const event = await result(eventRes);
+    if (!event) fail(404, 'Event not found.');
+    master = event.attendance_template ?? null;
+  }
+  if (!master) {
+    const sessions = await result(db.from('event_schedule').select('attendance_template')
+      .eq('event_id', id).order('starts_at'));
+    master = sessions.find(s => s.attendance_template)?.attendance_template ?? null;
+  }
+  res.json({ data: master });
+});
+
+router.post('/:id/attendance-template', async (req, res) => {
+  const { id } = req.params;
+  const template = readFormTemplate(req.body);
+  const event = await eventById(id);
+  if (event.event_mode !== 'scheduled' || event.lifecycle === 'archived') fail(409, 'This event cannot be edited here.');
+  const masterSave = await db.from('events').update({ attendance_template: template }).eq('id', id);
+  if (masterSave.error && !(masterSave.error.code === '42703' && masterSave.error.message.includes('attendance_template'))) {
+    await result(Promise.resolve(masterSave));
+  }
+  const sessionCount = await syncUnifiedAttendanceTemplates(event, template);
+  res.json({ data: { ...template, type: 'attendance', url: null, appliedToAllSessions: true, sessionCount } });
+});
+
 for (const [type, form] of sessionForms) {
   const route = router.route(`/:id/sessions/:sessionId/${type}-template`);
   route.get(async (req, res) => {
@@ -825,6 +934,16 @@ router.post('/:id/actions/:action', async (req, res) => {
   const saved = await result(db.rpc('manage_scheduled_event', {
     p_event: id, p_admin: req.user.id, p_action: action, p_data: data,
   }));
+  if ((action === 'session' || action === 'venue') && saved) {
+    const eventRes = await db.from('events').select('id,name,timezone,attendance_template').eq('id', id).maybeSingle();
+    if (!eventRes.error && eventRes.data?.attendance_template) {
+      await syncUnifiedAttendanceTemplates(
+        eventRes.data,
+        eventRes.data.attendance_template,
+        action === 'session' ? saved.id : null,
+      ).catch(() => {});
+    }
+  }
   res.json({ data: saved });
 });
 

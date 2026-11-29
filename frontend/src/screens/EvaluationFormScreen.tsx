@@ -86,16 +86,18 @@ function initialPages(formTitle: string): Page[] {
 }
 
 const EvaluationFormScreen = ({ navigation, route }: any) => {
-  const { eventId, eventName, sessionId, sessionTitle, formType, sessionType = 'am-eval' } = route.params || {};
+  const { eventId, eventName, sessionId, sessionTitle, formType, sessionCount, sessionType = 'am-eval' } = route.params || {};
   const registrationRoles: { id: string; name: string }[] = route.params?.registrationRoles ?? [];
   const registrationCategories: string[] = route.params?.registrationCategories ?? [];
   const [roleId, setRoleId] = useState(registrationRoles[0]?.id ?? route.params?.roleId);
   const registration = formType === 'pre-registration' || Boolean(roleId);
   const attendance = formType === 'attendance';
+  const unifiedAttendance = attendance && !sessionId;
   const formTitle = registration ? 'Pre-Registration Form' : attendance ? 'Attendance Form' : 'Evaluation Form';
-  const targetName = registration ? eventName : sessionTitle;
+  const targetName = registration || unifiedAttendance ? eventName : sessionTitle;
   const workspacePath = roleId ? `/${eventId}/roles/${roleId}/pre-registration-template`
-    : sessionId ? `/${eventId}/sessions/${sessionId}/${attendance ? 'attendance' : 'evaluation'}-template` : null;
+    : unifiedAttendance ? `/${eventId}/attendance-template`
+      : sessionId ? `/${eventId}/sessions/${sessionId}/${attendance ? 'attendance' : 'evaluation'}-template` : null;
   const insets = useSafeAreaInsets();
   const roleDrafts = React.useRef(new Map<string, Page[]>());
   const [pages, setPages] = useState(() => initialPages(formTitle));
@@ -316,10 +318,17 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
     try {
       setIsSaving(true);
       if (workspacePath) {
-        const saved = await workspaceRequest<{ url: string | null }>(workspacePath, {
+        const saved = await workspaceRequest<{ url: string | null; appliedToAllSessions?: boolean; sessionCount?: number }>(workspacePath, {
           title: pages[0].title || formTitle, questions: pages,
         });
-        if (saved.url) {
+        if (saved.appliedToAllSessions) {
+          const total = saved.sessionCount ?? sessionCount;
+          showAlert(
+            'Attendance form saved',
+            `Applied to all ${total ? `${total} ` : ''}sessions with dynamic headers resolved per QR link.`,
+            'success',
+          );
+        } else if (saved.url) {
           const url = saved.url;
           showAlert('Form saved', url, 'confirm', () => navigation.navigate('QRGenerator', {
             url, title: registration ? 'Pre-registration' : targetName || formTitle, eventName, eventMode: 'scheduled',
@@ -406,7 +415,9 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Back" onPress={() => navigation.goBack()} style={eventLayout.iconButton}>
           <ArrowLeft color={palette.text} size={20} />
         </TouchableOpacity>
-        <Text accessibilityRole="header" style={[eventLayout.detailTitle, styles.heading]}>{registration ? 'Pre-registration form' : 'Form builder'}</Text>
+        <Text accessibilityRole="header" style={[eventLayout.detailTitle, styles.heading]}>
+          {registration ? 'Pre-registration form' : unifiedAttendance ? 'Attendance form' : 'Form builder'}
+        </Text>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="View form JSON"
           onPress={() => setShowJsonModal(true)} style={eventLayout.iconButton}>
           <ClipboardCheck color={palette.blue.ink} size={18} />
@@ -417,10 +428,19 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
         </TouchableOpacity>
       </View>
 
-      {!!targetName && !registration && <Text style={[eventLayout.frame, eventLayout.body, styles.target]}>{targetName}</Text>}
+      {!!targetName && !registration && !unifiedAttendance && <Text style={[eventLayout.frame, eventLayout.body, styles.target]}>{targetName}</Text>}
 
       {registration && <View style={[eventLayout.frame, { paddingBottom: 8 }]}>
         <Text style={eventLayout.body}>Applies to all participant categories for this event.</Text>
+      </View>}
+
+      {unifiedAttendance && <View style={[eventLayout.frame, { paddingBottom: 8, gap: 4 }]}>
+        <Text style={eventLayout.body}>
+          Applies to all {sessionCount ? `${sessionCount} ` : ''}sessions for this event.
+        </Text>
+        <Text style={[eventLayout.body, { fontSize: 12, color: palette.blue.ink }]}>
+          Dynamic placeholders: {'{{session_title}}'}, {'{{venue}}'}, {'{{event_name}}'}, {'{{session_date}}'}, {'{{session_time}}'}
+        </Text>
       </View>}
 
       {/* JSON Structure Modal */}

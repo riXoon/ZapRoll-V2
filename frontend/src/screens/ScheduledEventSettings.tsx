@@ -1229,11 +1229,19 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
             )}
           </Card>;
         })()}
-        {!isSetup && editable && <FormBuilderCard tone={palette.amber} title="Attendance Form Builder"
-          summary={`${attendanceSessions.length} ${attendanceSessions.length === 1 ? 'session' : 'sessions'}`}
-          action="Design Attendance Form"
-          prompt="Choose a session" empty="Add a session in Setup to design its attendance form."
-          disabled={busy} choices={sessionFormChoices('attendance')} />}
+        {!isSetup && editable && <Card collapsible tone={palette.amber}
+          summary={attendanceSessions.length ? `Applies to all ${attendanceSessions.length} ${attendanceSessions.length === 1 ? 'session' : 'sessions'}` : 'Add a session in Setup'}
+          title="Attendance Form Builder" icon={Pencil}>
+          <Text style={registration.detail}>
+            Design one attendance form for all sessions. Use {'{{session_title}}'} and {'{{venue}}'} in headers to keep each session QR dynamic.
+          </Text>
+          <View style={{ marginTop: 8 }}>
+            <Action title="Design Attendance Form" disabled={busy || !attendanceSessions.length}
+              onPress={() => navigation.navigate('EvaluationForm', {
+                eventId: event.id, eventName: event.name, formType: 'attendance', sessionCount: attendanceSessions.length,
+              })} />
+          </View>
+        </Card>}
         {!isSetup && <Card collapsible summary="Lookup & CSV export" tone={palette.amber} title="Attendance Records" icon={ClipboardCheck}>
           <Action title="Help-desk participant lookup" disabled={busy} onPress={() => { setParticipantQuery(''); void loadParticipants(); }} />
           <ExportControl title="Export all attendance" disabled={busy} onPress={() => void share('attendance')} />

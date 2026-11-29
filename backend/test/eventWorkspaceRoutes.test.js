@@ -24,6 +24,8 @@ let participantRecords;
 let sessionRegistrations;
 let checkinRecords;
 let sharedPreRegistration;
+let customSchedule;
+let customVenues;
 let studentPreRegistrationOnly = false;
 let studentPreRegistrationColumnPresent = true;
 let hostedSummitAttendance = false;
@@ -73,6 +75,7 @@ before(async () => {
       pre_reg_manual: true, pre_reg_open: summitNativeRegistrationOpen, walkin_open: walkinOpen, student_pre_registration_only: summitNativeStudentOnly }],
     event_roles: () => sharedPreRegistration ?? (collegeReport ? [{ ...role, name: 'Student' }] : [role]),
     event_schedule: () => {
+      if (customSchedule) return customSchedule;
       session.checkin_opens_at = new Date(Date.now() + (checkinOpen ? -3600000 : 3600000)).toISOString();
       session.ends_at = new Date(Date.now() + 7200000).toISOString();
       session.walkins_open_at = session.ends_at;
@@ -81,7 +84,7 @@ before(async () => {
         ? { ...session, event_id: summitId, attendance_template: { title: 'Session attendance', questions: [] } }
         : session];
     },
-    event_venues: () => [],
+    event_venues: () => customVenues ?? [],
     admin_profiles: () => [{ id: 'admin' }],
     event_checkins: () => checkinRecords ?? [{ id: 'receipt', participant_id: 'student', session_id: sessionId, checked_in_at: session.starts_at, participant: { full_name: 'Student', role_id: roleId } }],
     event_session_registrations: () => sessionRegistrations ?? [],
@@ -970,6 +973,63 @@ test('single Walk-in QR exposes open sessions when enabled and submits walk-in c
     checkinOpen = false;
     hostedSummitAttendance = false;
     sharedPreRegistration = undefined;
+    delete process.env.ZAPROLL_WEBFORM_BASE_URL;
+  }
+});
+
+test('unified attendance template saves placeholders and resolves dynamic headers per session', async () => {
+  process.env.ZAPROLL_WEBFORM_BASE_URL = 'https://forms.example.edu/forms';
+  const adminHeaders = { Authorization: 'Bearer admin', 'Content-Type': 'application/json' };
+  const s1Id = '11111111-1111-4111-8111-111111111111';
+  const s2Id = '22222222-2222-4222-8222-222222222222';
+  const v1Id = '33333333-3333-4333-8333-333333333333';
+  const v2Id = '44444444-4444-4444-8444-444444444444';
+  customVenues = [
+    { id: v1Id, event_id: eventId, name: 'Auditorium' },
+    { id: v2Id, event_id: eventId, name: 'AVR 2' },
+  ];
+  customSchedule = [
+    { id: s1Id, event_id: eventId, title: 'Opening Morning', venue_id: v1Id, starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', attendance_url: null },
+    { id: s2Id, event_id: eventId, title: 'Hackathon Finals', venue_id: v2Id, starts_at: '2026-12-03T01:00:00Z', ends_at: '2026-12-03T05:00:00Z', attendance_url: null },
+  ];
+  const masterTemplate = {
+    title: '{{session_title}} Attendance',
+    questions: [{
+      id: 'page_1',
+      title: 'Check in — {{session_title}}',
+      description: 'Venue: {{venue}} ({{session_date}})',
+      questions: [
+        { id: 'hdr', type: 'header', label: 'Welcome to {{event_name}} · {{session_title}} at {{venue}}', required: false, statements: [] },
+      ],
+    }],
+  };
+  try {
+    const saved = await fetch(`${base}/${eventId}/attendance-template`, {
+      method: 'POST', headers: adminHeaders, body: JSON.stringify(masterTemplate),
+    });
+    assert.equal(saved.status, 200);
+    const savedJson = await saved.json();
+    assert.equal(savedJson.data.appliedToAllSessions, true);
+    assert.equal(savedJson.data.sessionCount, 2);
+
+    // Session 1 and Session 2 each get their own resolved header and attendance URL
+    assert.equal(customSchedule[0].attendance_template.title, 'Opening Morning Attendance');
+    assert.equal(customSchedule[0].attendance_template.questions[0].description, 'Venue: Auditorium (Dec 2, 2026)');
+    assert.equal(customSchedule[0].attendance_template.questions[0].questions[0].label, 'Welcome to Sample · Opening Morning at Auditorium');
+    assert.equal(customSchedule[0].attendance_url, `https://forms.example.edu/forms/${s1Id}?type=attendance`);
+
+    assert.equal(customSchedule[1].attendance_template.title, 'Hackathon Finals Attendance');
+    assert.equal(customSchedule[1].attendance_template.questions[0].description, 'Venue: AVR 2 (Dec 3, 2026)');
+    assert.equal(customSchedule[1].attendance_template.questions[0].questions[0].label, 'Welcome to Sample · Hackathon Finals at AVR 2');
+    assert.equal(customSchedule[1].attendance_url, `https://forms.example.edu/forms/${s2Id}?type=attendance`);
+
+    // GET /:id/attendance-template returns the template
+    const fetched = await fetch(`${base}/${eventId}/attendance-template`, { headers: adminHeaders });
+    assert.equal(fetched.status, 200);
+    assert.ok((await fetched.json()).data);
+  } finally {
+    customSchedule = undefined;
+    customVenues = undefined;
     delete process.env.ZAPROLL_WEBFORM_BASE_URL;
   }
 });

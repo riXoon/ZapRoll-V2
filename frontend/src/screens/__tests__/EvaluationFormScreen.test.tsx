@@ -38,3 +38,22 @@ test('one unified registration editor loads and saves questions for all categori
     title: 'Updated registration questions', questions: [page('Updated registration questions')],
   }));
 });
+
+test('unified attendance editor loads and saves one template for all sessions with placeholder guide', async () => {
+  const path = '/summit/attendance-template';
+  const page = { id: 'checkin', title: 'Check in — {{session_title}}', description: 'Venue: {{venue}}', questions: [] };
+  jest.mocked(workspaceRequest).mockImplementation(async <T,>(_p?: string, body?: object) => {
+    if (body) return { appliedToAllSessions: true, sessionCount: 10, url: null } as T;
+    return { questions: [page] } as T;
+  });
+  render(<EvaluationFormScreen navigation={{}} route={{ params: {
+    eventId: 'summit', eventName: 'CCS Summit', formType: 'attendance', sessionCount: 10,
+  } }} />);
+
+  expect(await screen.findByText('Applies to all 10 sessions for this event.')).toBeTruthy();
+  expect(screen.getByText(/\{\{session_title\}\}/)).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Save form' }));
+  await waitFor(() => expect(workspaceRequest).toHaveBeenLastCalledWith(path, {
+    title: 'Check in — {{session_title}}', questions: [page],
+  }));
+});

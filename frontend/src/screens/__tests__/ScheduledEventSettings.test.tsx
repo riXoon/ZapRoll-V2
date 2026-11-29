@@ -157,7 +157,7 @@ test('participant category filtering stays active when loading the next page', a
   expect(request).toHaveBeenCalledWith('/summit/participants?after=student&category=Computer%20Science%20Student');
 });
 
-test('Registration builder opens the selected session in attendance mode', async () => {
+test('Attendance Form Builder opens one unified attendance editor for all sessions', async () => {
   const event = { id: 'school', name: 'Science Fair', event_date: '2026-12-01', timezone: 'Asia/Manila',
     event_mode: 'scheduled', lifecycle: 'draft', registration_opens_at: null, pre_reg_deadline: null } as const;
   const navigate = jest.fn();
@@ -167,11 +167,10 @@ test('Registration builder opens the selected session in attendance mode', async
     event, roles: [], venues: [{ id: 'hall', name: 'Auditorium' }], sessions: [session],
   });
   render(<ScheduledEventSettings event={event} navigation={{ navigate } as never} activeTab="event-day" />);
-  fireEvent.press(await screen.findByText('Design Attendance Form'));
-  fireEvent.press(screen.getByRole('button', { name: /Morning check-in.*Auditorium/ }));
-  expect(navigate).toHaveBeenCalledWith('EvaluationForm', expect.objectContaining({
-    eventId: 'school', sessionId: 'morning', formType: 'attendance',
-  }));
+  fireEvent.press(await screen.findByRole('button', { name: 'Design Attendance Form' }));
+  expect(navigate).toHaveBeenCalledWith('EvaluationForm', {
+    eventId: 'school', eventName: 'Science Fair', formType: 'attendance', sessionCount: 1,
+  });
 });
 
 test('Summit attendance keeps the opening sessions together and uses the hosted QR', async () => {
