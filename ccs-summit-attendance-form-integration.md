@@ -193,8 +193,8 @@ const { data, error } = await supabaseAdmin.rpc('submit_summit_session_attendanc
 }
 ```
 
-- `created: true` → first successful check-in (treat as `201`).
-- `created: false` → participant already checked in to this session (treat as `200`, returns the original `checkin_id` and `checked_in_at`).
+- First successful check-in returns `created: true` (treat as `201`).
+- Repeat check-in attempts for the same participant and session are rejected by the database with `PT409` (`"You have already checked in to this session."`).
 
 **Error handling (`error.code`):**
 
@@ -204,7 +204,7 @@ All ZapRoll Postgres RPCs raise custom SQLSTATE codes `PT4xx` with user-safe `er
 | --- | --- | --- |
 | `PT400` | `400` | Ask the participant to correct the invalid or missing fields (`error.message`). |
 | `PT404` | `404` | Unmatched student number / email on this session's roster. Direct the participant to try the registration-email path or visit the check-in desk. |
-| `PT409` | `409` | Capacity or admission conflict — display `error.message` (e.g., role capacity full). |
+| `PT409` | `409` | Duplicate check-in (`"You have already checked in to this session."`) or capacity conflict — display `error.message`. |
 | `PT410` | `410` | Check-in or event is closed (handle even if the page loaded while open). |
 | Other / network | `500` / `503` | Show a temporary error and let the participant retry. |
 
@@ -330,7 +330,7 @@ const { data, error } = await supabaseAdmin.rpc('submit_scheduled_walkin', {
 **Error handling (`error.code`):**
 - `PT400` → Invalid/missing email, full name, role, or metadata.
 - `PT404` → Event or session not found.
-- `PT409` → Session or category capacity is full, remaining seats are reserved for pre-registered students, or the student number is already registered under a different email.
+- `PT409` → Already checked in to this session (`"You have already checked in to this session."`), session/category capacity is full, remaining seats are reserved for pre-registered students, or the student number is already registered under a different email.
 - `PT410` → Walk-in check-in (`events.walkin_open = false`) or the chosen session is closed.
 
 ---
@@ -359,7 +359,7 @@ Group sessions by day using `event.timezone` (`Asia/Manila`).
 
 1. **Attendance QR (`/forms/{sessionId}?type=attendance`):**
    - Scan a published session QR on a phone; confirm `session.title` and questions match ZapRoll. Edit a question label in ZapRoll and refresh to confirm no stale cache.
-   - Submit with a rostered Student's `student_number` → verify `created: true`, then retry → verify `created: false` with the same `checkin_id`.
+   - Submit with a rostered Student's `student_number` → verify `created: true`, then retry → verify `PT409` (`"You have already checked in to this session."`).
    - Submit with a rostered Faculty/Alumni/Other `email` → verify `created: true`.
    - Submit with an unmatched student number or wrong session → verify `PT404`.
    - Toggle the session's attendance switch OFF in ZapRoll while the page is open → verify both fresh loads and stale submissions show the closed (`PT410`) state.
@@ -367,7 +367,7 @@ Group sessions by day using `event.timezone` (`Asia/Manila`).
    - With **Walk-in Check-in** OFF in ZapRoll, load the walk-in page → verify it shows the closed state.
    - Turn **Walk-in Check-in** ON and open at least one session → refresh and verify the open session and remaining seats appear.
    - Submit a test walk-in → verify `created: true`, `source: 'walk-in'`, and that the participant immediately appears in ZapRoll **Participant Records** under **Walk-in** as `✓ Checked in`.
-   - Retry the same walk-in submission → verify `created: false` with the same `checkin_id`.
+   - Retry the same walk-in submission → verify `PT409` (`"You have already checked in to this session."`).
    - Turn **Walk-in Check-in** OFF → verify new loads and stale submissions fail with `PT410`.
 
-The Summit's event UUID and session UUIDs are in [CCS Summit registration field mapping](ccs-summit-registration-mapping.md#saved-summit-draft). Schema & RPC references: [Scheduled event schema](supabase/migrations/20261122064540_multi_event_workspace.sql) · [Attendance template schema](supabase/migrations/20261122152521_session_attendance_templates.sql) · [Attendance switch](supabase/migrations/20261127131148_session_attendance_switch.sql) · [Hosted Summit attendance RPC](supabase/migrations/20261128095428_summit_hosted_session_attendance.sql) · [Walk-in QR RPC](supabase/migrations/20261129170000_event_walkin_qr.sql).
+The Summit's event UUID and session UUIDs are in [CCS Summit registration field mapping](ccs-summit-registration-mapping.md#saved-summit-draft). Schema & RPC references: [Scheduled event schema](supabase/migrations/20261122064540_multi_event_workspace.sql) · [Attendance template schema](supabase/migrations/20261122152521_session_attendance_templates.sql) · [Attendance switch](supabase/migrations/20261127131148_session_attendance_switch.sql) · [Hosted Summit attendance RPC](supabase/migrations/20261128095428_summit_hosted_session_attendance.sql) · [Walk-in QR RPC](supabase/migrations/20261129170000_event_walkin_qr.sql) · [Duplicate check-in guard](supabase/migrations/20261129173000_reject_duplicate_checkins.sql).
