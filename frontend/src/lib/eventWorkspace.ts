@@ -31,23 +31,40 @@ async function workspaceFetch<T>(
   const { data: { session }, error } = await supabase.auth.getSession();
   if (isAuthRetryableFetchError(error)) throw new Error('Could not reach the sign-in service. Try again in a moment.');
   if (!session) throw new Error('Sign in to manage events.');
+  const isIdempotentGet = (request.method || 'GET').toUpperCase() === 'GET';
+  const retryDelaysMs = isIdempotentGet ? [400, 1000] : [];
+
   const send = async (token: string) => {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    try {
-      return await fetcher(`${API_URL}/api/event-workspace${path}`, {
-        ...request,
-        ...(controller ? { signal: controller.signal } : {}),
-        headers: { ...request.headers, Authorization: `Bearer ${token}` },
-      });
-    } catch (cause) {
-      if (cause instanceof Error && cause.name === 'AbortError') {
-        throw new Error('The request timed out. Check your connection and try again.');
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const res = await fetcher(`${API_URL}/api/event-workspace${path}`, {
+          ...request,
+          ...(controller ? { signal: controller.signal } : {}),
+          headers: { ...request.headers, Authorization: `Bearer ${token}` },
+        });
+        if (isIdempotentGet && (res.status === 502 || res.status === 504) && attempt < retryDelaysMs.length) {
+          await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt]));
+          continue;
+        }
+        return res;
+      } catch (cause) {
+        if (cause instanceof Error && cause.name === 'AbortError') {
+          throw new Error('The request timed out. Check your connection and try again.');
+        }
+        lastError = cause;
+        if (attempt < retryDelaysMs.length) {
+          await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt]));
+          continue;
+        }
+        throw cause;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      throw cause;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
+    throw lastError;
   };
   let response = await send(session.access_token);
   if (response.status === 401) {

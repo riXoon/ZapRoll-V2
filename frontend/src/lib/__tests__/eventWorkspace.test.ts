@@ -58,3 +58,16 @@ test('uploads raw workbook bytes with the admin token and preview approval heade
     headers: { Authorization: 'Bearer old-token', 'Content-Type': summitWorkbookMime, 'X-ZapRoll-Import-Preview': 'token' },
   }));
 });
+
+test('retries idempotent GET requests after a transient network error without replaying POST mutations', async () => {
+  request
+    .mockRejectedValueOnce(new TypeError('Network request failed'))
+    .mockResolvedValueOnce({ status: 200, ok: true, headers: new Headers(), json: async () => ({ data: { ok: true } }) });
+  await expect(workspaceRequest('/summit/dashboard')).resolves.toEqual({ ok: true });
+  expect(request).toHaveBeenCalledTimes(2);
+
+  request.mockReset();
+  request.mockRejectedValueOnce(new TypeError('Network request failed'));
+  await expect(workspaceRequest('/summit/actions/publish', {})).rejects.toThrow('Network request failed');
+  expect(request).toHaveBeenCalledTimes(1);
+});

@@ -1,4 +1,5 @@
 const express = require('express');
+const { randomUUID } = require('node:crypto');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -38,6 +39,12 @@ const corsOptions = corsOrigins.length > 0 && !corsOrigins.includes('*')
   : undefined;
 
 // Global Middleware
+app.use((req, res, next) => {
+  const incoming = req.get('x-request-id');
+  req.requestId = (incoming && incoming.length <= 128) ? incoming : randomUUID();
+  res.setHeader('X-Request-Id', req.requestId);
+  next();
+});
 app.use(helmet());
 app.use(cors(corsOptions));
 app.use(morgan('dev'));
