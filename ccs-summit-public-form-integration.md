@@ -1,50 +1,114 @@
-# CCS Summit public pre-registration integration guide
+# CCS Summit public pre-registration integration guide (Direct Supabase)
 
-CCS Summit organizers can publish a custom ZapRoll form, import an existing Google Forms workbook, or use both during a transition. In **Config → Pre-Reg → ZapRoll pre-registration form**, use **Design Pre-Registration Form** to save custom questions by role. **Enable all participant categories** switches the older student-only form to the shared category picker. **ZapRoll registration status** controls the hosted form independently of Google Forms.
+CCS Summit organizers can publish a unified ZapRoll pre-registration form, import a Google Forms Excel workbook, or use both during a transition. In **Settings → Pre-Reg → ZapRoll pre-registration form**, use **Design Pre-Registration Form** to edit the unified template (saved across all 4 roles). **ZapRoll registration status** (`events.pre_reg_open`) controls the hosted pre-registration form independently of Google Forms.
 
-## Load the public form
+The hosted webform app (`synergy-zaproll.vercel.app`) connects **directly to the shared ZapRoll Supabase database** from server-side code using `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (never expose the service role key to the browser). Always fetch fresh data (`Cache-Control: no-store`).
 
-Use the existing `/forms/{eventId}?type=pre-registration` URL. The CCS Summit event ID is `dd191aad-6220-4683-96e0-c82e051acb9c`. Set the forms server’s ZapRoll API origin and configure the same `ZAPROLL_FORMS_API_KEY` on both servers. Send the key only in server-to-server requests using the `X-ZapRoll-Forms-Key` header.
+---
 
-1. Fetch `GET /api/event-workspace/{eventId}/config?form=pre-registration` on entry. Show the closed state if `data.event.pre_reg_open` is false or the API returns `410`.
-2. When `data.participantCategories` is present, render **Participant category** as a required choice using each option’s `value` and `label`. Options point to a saved `roleId`. For the `hasOther` option, require the written category. The three student categories point to the same Student role.
-3. Load the chosen role’s custom pages from `GET /api/event-workspace/forms/{roleId}?type=pre-registration`. Render the questions using their saved IDs, options, and required flags. Collect the full name and verify email as usual. Collect a student number as text for the Student role using the existing question if the template already includes it.
-4. Render `data.sessionChoices` grouped by `day`. Require one choice for Day 1 and Day 2 and allow one optional choice for Day 3. Submit the IDs as `metadata.day_1_session_id`, `metadata.day_2_session_id`, and `metadata.day_3_session_id`. The shared category, student program, and session choices are managed by ZapRoll so the role-specific form can focus on custom questions.
+## 1. Load the public pre-registration form (`/forms/{eventId}?type=pre-registration`)
 
-While `data.event.student_pre_registration_only` is true, retain the older renderer for `data.form.pages` and its existing submission format.
+The CCS Summit event ID is `dd191aad-6220-4683-96e0-c82e051acb9c`.
 
-## Submit from the forms server
+```ts
+const SUMMIT_EVENT_ID = 'dd191aad-6220-4683-96e0-c82e051acb9c';
+const SUMMIT_CATEGORIES = [
+  'Information Technology Student',
+  'Information Systems Student',
+  'Computer Science Student',
+  'CCS Faculty Member',
+  'Alumni',
+  'Other',
+];
 
-Send `POST /api/event-workspace/{eventId}/submissions/pre-registration` with the verified `email`, `full_name`, and the answers in `metadata`. Include `metadata.participant_category`, the written `metadata.participant_category_other` for Other, and the selected session IDs. ZapRoll resolves the role from the category and checks any supplied `role_id` against it. Validate custom answers using the role template. Keep contact and student numbers as strings. Apply the school’s existing handling of a privacy decline.
+const { data: event } = await supabaseAdmin
+  .from('events')
+  .select('id, name, event_date, event_mode, lifecycle, timezone, registration_opens_at, pre_reg_deadline, pre_reg_manual, pre_reg_open, student_pre_registration_only')
+  .eq('id', eventId)
+  .maybeSingle();
+```
 
-A first custom Summit submission reserves the chosen sessions and returns `201`. A retry returns `200` and the existing registration ID. Show the API’s validation or capacity message for `400` or `409`. A `410` means registration closed after the page was opened. This path requires the [custom registration migration](supabase/migrations/20261128132435_summit_custom_preregistration_rosters.sql) and the updated webform renderer.
+Check whether pre-registration is open:
 
-## Session attendance and student numbers
+```ts
+const now = Date.now();
+const isPreRegOpen =
+  event &&
+  event.event_mode === 'scheduled' &&
+  event.lifecycle !== 'archived' &&
+  (event.pre_reg_manual
+    ? Boolean(event.pre_reg_open)
+    : event.lifecycle === 'active' &&
+      now >= Date.parse(event.registration_opens_at) &&
+      now < Date.parse(event.pre_reg_deadline));
+```
 
-Use **Config → Check-in → Attendance sessions** to display each session's hosted webform QR. The URL uses the session UUID with `type=attendance`. The forms server must call a reachable ZapRoll backend with the hosted-session migration applied. [Attendance form integration](ccs-summit-attendance-form-integration.md)
+If `!isPreRegOpen`, show the closed state (`410`). Otherwise, load the roles, unified template, and Summit session choices:
 
-Both student-number and verified-email submissions require a roster entry for the scanned session. Session switches and capacity rules apply. The attendance CSV includes session, venue, and check-in time.
+```ts
+const [{ data: roleRows }, { data: choices }, { data: schedule }] = await Promise.all([
+  supabaseAdmin
+    .from('event_roles')
+    .select('id, name, student_priority, registration_capacity, registration_url, registration_template, required_fields')
+    .eq('event_id', event.id)
+    .order('name'),
+  supabaseAdmin.rpc('ccs_summit_session_choices'),
+  supabaseAdmin
+    .from('event_schedule')
+    .select('id, title, starts_at, ends_at, venue:event_venues(name)')
+    .eq('event_id', event.id),
+]);
+```
 
-## Session-link integration for other scheduled events
+1. **Unified template:** Read `registration_template` (`{ title, questions }`) from the first configured role in `roleRows` (ZapRoll syncs the unified form across all roles). Render each page's `title`, `description`, and `questions` in order, honoring any `showIf` conditional visibility rules.
+2. **Participant categories:** Map `SUMMIT_CATEGORIES` to `roleRows`:
+   - `Information Technology Student`, `Information Systems Student`, `Computer Science Student` → `Student` role (require `metadata.student_number` as a string and set `metadata.student_program` to the program name).
+   - `CCS Faculty Member`, `Alumni`, `Other` → matching role by name (`Other` also requires `metadata.participant_category_other`; omit `student_number` for non-students).
+3. **Session choices:** Join `choices` (`session_id`, `day_number`, `sort_order`, `label`) with `schedule` and group by `day_number`. Require one choice for Day 1 and Day 2, and allow one optional choice for Day 3. Pass the chosen session UUIDs as `metadata.day_1_session_id`, `metadata.day_2_session_id`, and (if chosen) `metadata.day_3_session_id`.
 
-Use one attendance QR per session. Its public URL is `/forms/{sessionId}?type=attendance`. On that page, fetch `GET /api/event-workspace/forms/{sessionId}?type=attendance` to get the event ID, session title, check-in state, and any optional attendance questions. A draft returns `404`. An archived event or a closed check-in window returns `410`.
+---
 
-Give the participant two paths on the same attendance page:
+## 2. Submit pre-registration via Supabase RPC
 
-1. **Pre-registered student.** Ask for the student number used at pre-registration. Send it as a string so leading zeroes survive. The forms server calls `POST /api/event-workspace/{eventId}/submissions/attendance` with the same server-side key as pre-registration. Use the session ID from the form definition.
+For **CCS Summit** (with all categories enabled, `student_pre_registration_only = false`), call `public.submit_summit_custom_registration` from your server handler:
 
-   ```json
-   {
-     "session_id": "bde8d1a2-b528-483b-9542-d15fabff3cd5",
-     "student_number": "26-0042"
-   }
-   ```
+```ts
+const { data, error } = await supabaseAdmin.rpc('submit_summit_custom_registration', {
+  p_event: eventId,
+  p_data: {
+    email: email.trim(),
+    full_name: fullName.trim(),
+    role_id: resolvedRoleId,
+    metadata: {
+      participant_category: 'Computer Science Student',
+      student_program: 'Computer Science',
+      student_number: '26-0042', // keep as string to preserve leading zeros
+      year_and_section: 'BSCS 3A',
+      contact_number: '09171234567',
+      day_1_session_id: day1SessionUuid,
+      day_2_session_id: day2SessionUuid,
+      ...(day3SessionUuid ? { day_3_session_id: day3SessionUuid } : {}),
+      // plus any custom question answers keyed by question.id
+    },
+  },
+});
+```
 
-   ZapRoll matches `metadata.student_number` on an existing **Student** pre-registration in this event. Matching ignores case and spaces and treats ordinary and typographic dashes alike. A student number identifies one participant per event. A successful response includes a check-in ID and timestamp. Show a generic confirmation and keep the matched participant’s name and email private.
-2. **Verified email.** Send `session_id` and the verified `email`. An existing pre-registrant uses their saved role and details. For a first-time walk-in, also send `full_name`, `role_id`, and any metadata required by the role once the session allows walk-ins. A first-time Student walk-in supplies `student_college` and `student_number`. Use the verified-email path for faculty, alumni, and other participants. An unmatched student number can be resolved at the event desk or through the verified-email path.
+- For **other (non-Summit) scheduled events**, call `supabaseAdmin.rpc('submit_scheduled_event', { p_event: eventId, p_action: 'pre-registration', p_session: null, p_data: { email, full_name, role_id, metadata } })`.
+- `data.created === true` (`201`): Participant created and chosen sessions reserved atomically in `event_session_registrations`.
+- `data.created === false` (`200`): Participant already registered; returns the existing `registration_id`.
+- **Error codes (`error.code`):**
+  - `PT400` → Validation error (show `error.message`).
+  - `PT409` → Role quota or chosen session capacity is full (show `error.message`).
+  - `PT410` → Pre-registration closed after the page loaded.
 
-Both paths record one check-in per participant per session and honor the session’s attendance setting and capacity. In ZapRoll, an admin can open or close each session under **Settings → Check-in → Attendance sessions**. A manual setting takes effect immediately on a published event. **Use schedule** restores the saved times. The session’s walk-in time still applies. A form left open in the browser must handle `410` from the submission endpoint when an admin turns attendance off.
+Schema reference: [Custom Summit registration migration](supabase/migrations/20261128132435_summit_custom_preregistration_rosters.sql).
 
-A retry while the session is open returns HTTP `200` and the original check-in ID. The first successful check-in returns `201`. An unmatched number returns `404`, a capacity conflict returns `409`, and a closed window returns `410`. Send `answers` only if the form has additional attendance answers to save.
+---
 
-A student number identifies a registration, so use this flow at a staffed venue. Limit repeated attempts at the forms server, avoid logging raw identifiers, and direct failed matches to the event desk. Test a matching student number, a retry, an unmatched number, a closed session, and an existing pre-registrant using email. The student-number path requires the student-number attendance migration and the updated ZapRoll backend.
+## 3. Session attendance & single Walk-in QR
+
+- **Per-session attendance QR (`/forms/{sessionId}?type=attendance`):** Uses `event_schedule` + `submit_summit_session_attendance` (requiring a roster entry in `event_session_registrations`).
+- **Single event-wide Walk-in QR (`/forms/{eventId}?type=walk-in`):** Uses `events.walkin_open`, currently open `event_schedule` rows, and `submit_scheduled_walkin` (creates/reuses a `walk-in` participant and checks them in atomically).
+
+See the full direct-Supabase queries, RPC payloads, and error tables in [CCS Summit attendance & walk-in integration guide](ccs-summit-attendance-form-integration.md).
