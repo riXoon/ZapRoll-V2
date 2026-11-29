@@ -114,6 +114,8 @@ export type ScheduledDashboard = {
   preRegistered: number;
   participants: number;
   attendance: number;
+  uniqueAttendees?: number;
+  reservedSeats?: number;
   feedback: number;
   roles: { id: string; name: string; count: number }[];
   sessions: { id: string; title: string; venue: string; startsAt: string; capacity: number; count: number; reserved?: number }[];

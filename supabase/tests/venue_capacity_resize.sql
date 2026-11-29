@@ -128,6 +128,39 @@ begin
   end;
   assert (select capacity from public.event_venues where id = hall) = 100;
   assert (select capacity from public.event_schedule where id = afternoon) = 100;
+
+  -- Reservation-aware capacity guard & optimistic concurrency (expected_venue)
+  for number in 3..5 loop
+    insert into public.event_participants(event_id,role_id,email,full_name,source)
+      values (event_id,guest_role,format('reserved%s@example.org',number),'Reserved Guest','pre-reg')
+      returning id into guest_id;
+    insert into public.event_session_registrations(event_id,session_id,participant_id)
+      values (event_id,afternoon,guest_id);
+  end loop;
+
+  -- Total occupied in afternoon is 5 (2 checked-in + 3 reserved). Lowering to 4 must fail.
+  begin
+    perform public.manage_scheduled_event(event_id,admin_id,'venue',hall_data || jsonb_build_object(
+      'capacity',4,'role_caps',jsonb_build_object(guest_role::text,4)));
+    raise exception 'Accepted a shared room limit below existing session reservations';
+  exception when sqlstate 'PT409' then null;
+  end;
+
+  -- Stale expected_venue must fail with PT409.
+  begin
+    perform public.manage_scheduled_event(event_id,admin_id,'venue',hall_data || jsonb_build_object(
+      'capacity',50,'role_caps',jsonb_build_object(guest_role::text,50),
+      'expected_venue',jsonb_build_object('name','Hall','capacity',999,'role_caps',jsonb_build_object(guest_role::text,100))));
+    raise exception 'Accepted a venue edit with stale expected_venue';
+  exception when sqlstate 'PT409' then null;
+  end;
+
+  -- Matching expected_venue with capacity = 5 succeeds.
+  perform public.manage_scheduled_event(event_id,admin_id,'venue',hall_data || jsonb_build_object(
+    'capacity',5,'role_caps',jsonb_build_object(guest_role::text,5),
+    'expected_venue',jsonb_build_object('name','Hall','capacity',100,'role_caps',jsonb_build_object(guest_role::text,100))));
+  assert (select capacity from public.event_venues where id = hall) = 5;
+  assert (select capacity from public.event_schedule where id = afternoon) = 5;
 end;
 $$;
 

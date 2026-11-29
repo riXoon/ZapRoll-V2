@@ -164,4 +164,82 @@ ZapRoll evaluates admission when it processes the submission. In **Settings → 
 3. Submit with a test Student pre-registration number. Retry and verify `201` followed by `200` with the same check-in ID and one attendance record. Try an unmatched number, verified email for an existing registrant, and a first-time walk-in before and after `walkinsOpenAt`.
 4. Close attendance while a participant page is open. Verify a fresh load and a stale submission both show the closed state. Restore **Use schedule** and verify the session follows its saved times.
 
-The summit’s event UUID and session UUIDs are in the [CCS Summit registration field mapping](ccs-summit-registration-mapping.md#saved-summit-draft). ZapRoll stores the schedule and template in `event_schedule`, venue names in `event_venues`, and check-ins and their answers in `event_checkins`. [Scheduled event schema](supabase/migrations/20261122064540_multi_event_workspace.sql) · [Attendance template schema](supabase/migrations/20261122152521_session_attendance_templates.sql)
+## Single event-wide Walk-in QR (`/forms/{eventId}?type=walk-in`)
+
+Instead of showing walk-in controls on every room's attendance QR, organizers can display **one Walk-in QR** at the registration desk under **Settings → Check-in → Walk-in Check-in** and toggle walk-ins open or closed at any time.
+
+### 1. Load open sessions and categories
+
+Call either `GET /api/event-workspace/forms/{eventId}?type=walk-in` or `GET /api/event-workspace/{eventId}/config?form=walk-in` (both return `Cache-Control: no-store` and require no API key).
+
+- `200`: Walk-in check-in is open. Render the list of currently open `sessions` (disable or label any where `full: true` or `remainingSeats === 0`) and participant categories (`participantCategories` for CCS Summit, or `roles` for other scheduled events).
+- `410`: Show that walk-in check-in is currently closed and offer a refresh button.
+- `404`: Event not found or still a draft.
+
+Example `200` response:
+
+```json
+{
+  "data": {
+    "id": "dd191aad-6220-4683-96e0-c82e051acb9c",
+    "type": "walk-in",
+    "eventId": "dd191aad-6220-4683-96e0-c82e051acb9c",
+    "eventName": "CCS Summit 2026",
+    "timezone": "Asia/Manila",
+    "walkinOpen": true,
+    "sessions": [
+      {
+        "id": "bde8d1a2-b528-483b-9542-d15fabff3cd5",
+        "title": "CCS Summit Opening Morning Session",
+        "venue": "Auditorium",
+        "startsAt": "2026-12-02T00:30:00Z",
+        "endsAt": "2026-12-02T04:00:00Z",
+        "capacity": 500,
+        "checkedIn": 120,
+        "remainingSeats": 380,
+        "full": false
+      }
+    ],
+    "roles": [
+      { "id": "...", "name": "Student" },
+      { "id": "...", "name": "CCS Faculty Member" },
+      { "id": "...", "name": "Alumni" },
+      { "id": "...", "name": "Other" }
+    ],
+    "participantCategories": [
+      { "value": "Information Technology Student", "label": "Information Technology Student", "roleId": "..." },
+      { "value": "Information Systems Student", "label": "Information Systems Student", "roleId": "..." },
+      { "value": "Computer Science Student", "label": "Computer Science Student", "roleId": "..." },
+      { "value": "CCS Faculty Member", "label": "CCS Faculty Member", "roleId": "..." },
+      { "value": "Alumni", "label": "Alumni", "roleId": "..." },
+      { "value": "Other", "label": "Other", "roleId": "...", "hasOther": true }
+    ]
+  }
+}
+```
+
+### 2. Submit a walk-in check-in
+
+Send `POST /api/event-workspace/{eventId}/submissions/walk-in` with `Content-Type: application/json` and `X-ZapRoll-Forms-Key`. ZapRoll creates (or reuses) the participant with `source: "walk-in"` and records their check-in for the selected session in one atomic transaction.
+
+```json
+{
+  "session_id": "bde8d1a2-b528-483b-9542-d15fabff3cd5",
+  "email": "walkin@example.org",
+  "full_name": "Juan Dela Cruz",
+  "metadata": {
+    "participant_category": "Computer Science Student",
+    "student_number": "26-0099",
+    "year_and_section": "BSCS 3A",
+    "contact_number": "09171234567"
+  }
+}
+```
+
+- For non-Student Summit categories (`CCS Faculty Member`, `Alumni`, `Other`), omit `student_number`. For `Other`, include `metadata.participant_category_other`.
+- For non-Summit scheduled events, send `role_id` from `data.roles`.
+- `201`: Walk-in registered and checked in. `200`: Already checked in to that session (idempotent receipt).
+- `409`: Session or role capacity is full, remaining seats are reserved for pre-registered students, or the student number is already registered under a different email.
+- `410`: Walk-in check-in or the chosen session is closed.
+
+The summit’s event UUID and session UUIDs are in the [CCS Summit registration field mapping](ccs-summit-registration-mapping.md#saved-summit-draft). ZapRoll stores the schedule and template in `event_schedule`, venue names in `event_venues`, and check-ins and their answers in `event_checkins`. [Scheduled event schema](supabase/migrations/20261122064540_multi_event_workspace.sql) · [Attendance template schema](supabase/migrations/20261122152521_session_attendance_templates.sql) · [Walk-in QR schema](supabase/migrations/20261129170000_event_walkin_qr.sql)

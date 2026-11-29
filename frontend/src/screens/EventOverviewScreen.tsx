@@ -71,7 +71,9 @@ function SessionRows({ sessions, timezone, showDate = true, onPressSession }: {
       const filled = session.capacity > 0 ? Math.min(100, Math.round(session.count / session.capacity * 100)) : 0;
       const barColor = capacityColor(filled);
       const remaining = Math.max(0, session.capacity - session.count);
-      const subtitle = [showDate && dateLabel(dateKey(session.startsAt, timezone)), time.format(new Date(session.startsAt)), session.venue].filter(Boolean).join(' · ');
+      const reservedNote = typeof session.reserved === 'number' && session.reserved > 0
+        ? `${session.reserved.toLocaleString()} reserved` : undefined;
+      const subtitle = [showDate && dateLabel(dateKey(session.startsAt, timezone)), time.format(new Date(session.startsAt)), session.venue, reservedNote].filter(Boolean).join(' · ');
       const countText = session.capacity > 0
         ? `${session.count} / ${session.capacity}${remaining === 0 ? ' · Full' : ''}`
         : `${session.count} check-ins`;
@@ -243,13 +245,17 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
     }
   };
 
-  const preRegShare = dashboard && dashboard.participants > 0
-    ? `${preRegPct}% of total` : undefined;
-  const checkInRate = dashboard && totalSessionCapacity > 0
-    ? `${overallFillPct}% of ${totalSessionCapacity.toLocaleString()} seats`
+  const preRegShare = dashboard && typeof dashboard.reservedSeats === 'number' && dashboard.reservedSeats > 0
+    ? `${dashboard.reservedSeats.toLocaleString()} reserved seats`
     : dashboard && dashboard.participants > 0
-      ? `${Math.round((dashboard.attendance / dashboard.participants) * 100)}% of reg`
-      : undefined;
+      ? `${preRegPct}% of total` : undefined;
+  const checkInRate = dashboard && typeof dashboard.uniqueAttendees === 'number' && dashboard.attendance > 0
+    ? `${dashboard.uniqueAttendees.toLocaleString()} unique${totalSessionCapacity > 0 ? ` · ${overallFillPct}%` : ''}`
+    : dashboard && totalSessionCapacity > 0
+      ? `${overallFillPct}% of ${totalSessionCapacity.toLocaleString()} seats`
+      : dashboard && dashboard.participants > 0
+        ? `${Math.round((dashboard.attendance / dashboard.participants) * 100)}% of reg`
+        : undefined;
   const feedbackRate = dashboard && dashboard.attendance > 0
     ? `${feedbackPct}% of check-ins` : undefined;
   const metrics = [

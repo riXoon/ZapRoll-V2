@@ -220,6 +220,7 @@ export default function App() {
             <Stack.Screen name="EvaluationComments" getComponent={() => require('./src/screens/EvaluationCommentsScreen').default} />
             <Stack.Screen name="PosterWhitelist" getComponent={() => require('./src/screens/PosterWhitelistScreen').default} />
             <Stack.Screen name="ScheduledAnalyticsDetail" getComponent={() => require('./src/screens/ScheduledAnalyticsDetailScreen').default} />
+            <Stack.Screen name="SessionEditor" getComponent={() => require('./src/screens/SessionEditorScreen').default} />
           </>
         ) : (
           // Unauthenticated Stack

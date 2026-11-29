@@ -3,6 +3,7 @@ const { after, before, test } = require('node:test');
 const express = require('express');
 const { Workbook } = require('exceljs');
 const { workbookType, parseSummitWorkbook } = require('../src/models/summitWorkbook');
+const { createRateLimiter } = require('../src/middleware/rateLimitMiddleware');
 
 const eventId = '49b030b7-fd5e-41bb-ac4c-36f982ab41ed';
 const roleId = '560a856b-233d-41af-975c-d43b656acd2b';
@@ -11,6 +12,7 @@ const sessionId = '4b3162cb-3d32-414e-bf11-8d358999a140';
 const summitId = 'dd191aad-6220-4683-96e0-c82e051acb9c';
 let lifecycle = 'active';
 let manualOpen = false;
+let walkinOpen = false;
 let checkinOpen = false;
 let attendanceOverride = null;
 let attendanceOverrideColumnPresent = true;
@@ -19,6 +21,8 @@ let server;
 let base;
 let collegeReport;
 let participantRecords;
+let sessionRegistrations;
+let checkinRecords;
 let sharedPreRegistration;
 let studentPreRegistrationOnly = false;
 let studentPreRegistrationColumnPresent = true;
@@ -64,9 +68,9 @@ before(async () => {
   };
   const values = {
     events: () => [{ id: eventId, event_mode: 'scheduled', lifecycle, name: 'Sample', timezone: 'Asia/Manila',
-      pre_reg_manual: true, pre_reg_open: manualOpen, student_pre_registration_only: studentPreRegistrationOnly },
+      pre_reg_manual: true, pre_reg_open: manualOpen, walkin_open: walkinOpen, student_pre_registration_only: studentPreRegistrationOnly },
     { id: summitId, event_mode: 'scheduled', lifecycle, name: 'CCS Summit', timezone: 'Asia/Manila',
-      pre_reg_manual: true, pre_reg_open: summitNativeRegistrationOpen, student_pre_registration_only: summitNativeStudentOnly }],
+      pre_reg_manual: true, pre_reg_open: summitNativeRegistrationOpen, walkin_open: walkinOpen, student_pre_registration_only: summitNativeStudentOnly }],
     event_roles: () => sharedPreRegistration ?? (collegeReport ? [{ ...role, name: 'Student' }] : [role]),
     event_schedule: () => {
       session.checkin_opens_at = new Date(Date.now() + (checkinOpen ? -3600000 : 3600000)).toISOString();
@@ -79,7 +83,8 @@ before(async () => {
     },
     event_venues: () => [],
     admin_profiles: () => [{ id: 'admin' }],
-    event_checkins: () => [{ id: 'receipt', checked_in_at: session.starts_at, participant: { full_name: 'Student', role_id: roleId } }],
+    event_checkins: () => checkinRecords ?? [{ id: 'receipt', participant_id: 'student', session_id: sessionId, checked_in_at: session.starts_at, participant: { full_name: 'Student', role_id: roleId } }],
+    event_session_registrations: () => sessionRegistrations ?? [],
     event_participants: () => participantRecords ?? collegeReport ?? [],
     event_session_feedback: () => [],
   };
@@ -91,6 +96,9 @@ before(async () => {
       let rowId;
       let templateUpdate;
       let participantCategory;
+      let sessionRegistrationFilter;
+      let inFilter;
+      let orFilter;
       const query = {
         select: (columns, options) => {
           countOnly = Boolean(options?.head);
@@ -107,10 +115,16 @@ before(async () => {
           if (column === 'event_id') scopedReads.push({ table, value });
           if (column === 'id') rowId = value;
           if (table === 'event_participants' && column === 'metadata->>participant_category') participantCategory = value;
+          if (table === 'event_participants' && column === 'session_registration.session_id') sessionRegistrationFilter = value;
           if (['events', 'event_schedule', 'event_roles'].includes(table) && column === 'event_id' &&
             value !== (table === 'event_schedule' && hostedSummitAttendance ? summitId : eventId)) matchedRow = false;
           return query;
         },
+        in: (column, list) => { inFilter = { column, list }; return query; },
+        or: expression => { orFilter = expression; return query; },
+        not: () => query,
+        gt: () => query,
+        lt: () => query,
         order: () => query, limit: () => query,
         maybeSingle: () => {
           if (selectError) return Promise.resolve({ error: selectError });
@@ -121,8 +135,31 @@ before(async () => {
           return Promise.resolve({ data: row });
         },
         then: callback => {
-          const rows = values[table]().filter(row =>
-            participantCategory === undefined || row.participant_category === participantCategory);
+          let rows = values[table]();
+          if (templateUpdate) {
+            for (const row of rows) {
+              if (!rowId || row.id === rowId) Object.assign(row, templateUpdate);
+            }
+            return Promise.resolve(selectError ? { error: selectError } : { data: rows }).then(callback);
+          }
+          rows = rows.filter(row => participantCategory === undefined || row.participant_category === participantCategory);
+          if (sessionRegistrationFilter !== undefined && table === 'event_participants') {
+            const allowedIds = new Set((sessionRegistrations ?? [])
+              .filter(reg => reg.session_id === sessionRegistrationFilter)
+              .map(reg => reg.participant_id));
+            rows = rows.filter(row => allowedIds.has(row.id));
+          }
+          if (inFilter) {
+            rows = rows.filter(row => inFilter.list.includes(row[inFilter.column]));
+          }
+          if (orFilter && table === 'event_participants') {
+            const match = orFilter.match(/ilike\.%([^%]+)%/i);
+            if (match) {
+              const needle = match[1].toLowerCase();
+              rows = rows.filter(row => [row.full_name, row.email, row.student_number]
+                .some(value => typeof value === 'string' && value.toLowerCase().includes(needle)));
+            }
+          }
           return Promise.resolve(selectError ? { error: selectError }
             : countOnly ? { count: participantCategory === undefined ? 1 : rows.length } : { data: rows }).then(callback);
         },
@@ -151,6 +188,13 @@ before(async () => {
       if (name === 'set_scheduled_attendance_override') {
         attendanceOverride = payload.p_open;
         return Promise.resolve({ data: { id: payload.p_session, attendance_open_override: attendanceOverride } });
+      }
+      if (name === 'set_scheduled_walkin_open') {
+        walkinOpen = payload.p_open;
+        return Promise.resolve({ data: { id: payload.p_event, walkin_open: walkinOpen } });
+      }
+      if (name === 'submit_scheduled_walkin') {
+        return Promise.resolve({ data: { checkin_id: 'walkin-receipt', checked_in_at: '2026-12-02T01:00:00Z', participant_id: 'p-walkin', session_id: payload.p_session, source: 'walk-in', created: true } });
       }
       return Promise.resolve({ data: { checkin_id: 'receipt', created: true,
         ...(name !== 'submit_scheduled_student_attendance' && { display_name: 'Student' }) } });
@@ -769,5 +813,163 @@ test('the session attendance switch requires admin access and controls the publi
     attendanceOverride = null;
     checkinOpen = false;
     lifecycle = 'active';
+  }
+});
+
+test('help-desk participant lookup searches student numbers, filters by session, and attaches rostered sessions', async () => {
+  const path = `${base}/${summitId}/participants`;
+  const headers = { Authorization: 'Bearer admin' };
+  participantRecords = [
+    { id: 'student', role_id: roleId, full_name: 'Ana Cruz', email: 'ana@example.test',
+      student_number: '26-0042', source: 'pre-reg', participant_category: 'Computer Science Student' },
+    { id: 'other', role_id: alumniRoleId, full_name: 'Mark Lee', email: 'mark@example.test',
+      student_number: null, source: 'pre-reg', participant_category: 'Alumni' },
+  ];
+  sessionRegistrations = [
+    { participant_id: 'student', session_id: sessionId },
+  ];
+  checkinRecords = [
+    { id: 'c1', participant_id: 'student', session_id: sessionId, checked_in_at: '2026-12-01T02:00:00Z',
+      participant: { full_name: 'Ana Cruz', role_id: roleId } },
+  ];
+  try {
+    const byNumber = await (await fetch(`${path}?q=26-0042`, { headers })).json();
+    assert.deepEqual(byNumber.data.people.map(p => p.id), ['student']);
+    assert.equal(byNumber.data.people[0].student_number, '26-0042');
+    assert.deepEqual(byNumber.data.people[0].sessions, [
+      { id: sessionId, title: 'Seminar', starts_at: '2026-12-01T02:00:00Z', rostered: true, checked_in: true },
+    ]);
+
+    const bySession = await (await fetch(`${path}?sessionId=${sessionId}`, { headers })).json();
+    assert.deepEqual(bySession.data.people.map(p => p.id), ['student']);
+
+    assert.equal((await fetch(`${path}?sessionId=not-a-uuid`, { headers })).status, 400);
+  } finally {
+    participantRecords = undefined;
+    sessionRegistrations = undefined;
+    checkinRecords = undefined;
+  }
+});
+
+test('dashboard reports distinct uniqueAttendees and reservedSeats', async () => {
+  const headers = { Authorization: 'Bearer admin' };
+  checkinRecords = [
+    { id: 'c1', participant_id: 'p1', session_id: sessionId, checked_in_at: '2026-12-01T02:00:00Z', participant: { full_name: 'One', role_id: roleId } },
+    { id: 'c2', participant_id: 'p1', session_id: sessionId, checked_in_at: '2026-12-01T03:00:00Z', participant: { full_name: 'One', role_id: roleId } },
+    { id: 'c3', participant_id: 'p2', session_id: sessionId, checked_in_at: '2026-12-01T04:00:00Z', participant: { full_name: 'Two', role_id: roleId } },
+  ];
+  try {
+    const response = await fetch(`${base}/${eventId}/dashboard`, { headers });
+    assert.equal(response.status, 200);
+    const { data } = await response.json();
+    assert.equal(data.uniqueAttendees, 2);
+    assert.equal(typeof data.reservedSeats, 'number');
+  } finally {
+    checkinRecords = undefined;
+  }
+});
+
+test('rateLimitMiddleware enforces sliding-window limits outside test env', () => {
+  const previousEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 2 });
+    const makeRes = () => {
+      const headers = {};
+      return {
+        headers,
+        statusCode: 200,
+        body: null,
+        set(k, v) { headers[k] = v; },
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; },
+      };
+    };
+    const req = { headers: {}, ip: '192.0.2.10', baseUrl: '/api', path: '/forms/abc' };
+    let nextCalls = 0;
+    limiter(req, makeRes(), () => { nextCalls++; });
+    limiter(req, makeRes(), () => { nextCalls++; });
+    const blocked = makeRes();
+    limiter(req, blocked, () => { nextCalls++; });
+    assert.equal(nextCalls, 2);
+    assert.equal(blocked.statusCode, 429);
+    assert.ok(blocked.headers['Retry-After']);
+  } finally {
+    process.env.NODE_ENV = previousEnv;
+  }
+});
+
+test('single Walk-in QR exposes open sessions when enabled and submits walk-in check-ins atomically', async () => {
+  process.env.ZAPROLL_WEBFORM_BASE_URL = 'https://forms.example.edu/forms';
+  const adminHeaders = { Authorization: 'Bearer admin', 'Content-Type': 'application/json' };
+  const formHeaders = { 'Content-Type': 'application/json', 'X-ZapRoll-Forms-Key': 'local-test-key' };
+  const toggleUrl = `${base}/${summitId}/actions/walkin-status`;
+  const formUrl = `${base}/forms/${summitId}?type=walk-in`;
+  const configUrl = `${base}/${summitId}/config?form=walk-in`;
+  const submitUrl = `${base}/${summitId}/submissions/walk-in`;
+  sharedPreRegistration = ['Student', 'CCS Faculty Member', 'Alumni', 'Other'].map((name, index) => ({
+    id: [roleId, sessionId, alumniRoleId, 'aa1a30ca-d48e-4893-89fb-96296aba5898'][index],
+    name, event_id: summitId, registration_capacity: 100, required_fields: [],
+  }));
+  hostedSummitAttendance = true;
+  try {
+    // Admin workspace exposes the single walk-in QR URL
+    const workspace = await (await fetch(`${base}/${summitId}`, { headers: adminHeaders })).json();
+    assert.equal(workspace.data.walkin_url, `https://forms.example.edu/forms/${summitId}?type=walk-in`);
+    assert.equal(workspace.data.walkin_qr_url, `https://forms.example.edu/forms/${summitId}?type=walk-in&eventId=${summitId}`);
+
+    // Closed by default -> 410 on both /forms and /config
+    assert.equal((await fetch(formUrl)).status, 410);
+    assert.equal((await fetch(configUrl)).status, 410);
+
+    // Toggle requires admin & boolean
+    assert.equal((await fetch(toggleUrl, { method: 'POST', body: JSON.stringify({ open: true }) })).status, 401);
+    assert.equal((await fetch(toggleUrl, { method: 'POST', headers: adminHeaders, body: JSON.stringify({ open: 'yes' }) })).status, 400);
+    const opened = await fetch(toggleUrl, { method: 'POST', headers: adminHeaders, body: JSON.stringify({ open: true }) });
+    assert.equal(opened.status, 200);
+    assert.deepEqual((await opened.json()).data, { id: summitId, walkin_open: true });
+
+    // Open -> returns currently open sessions and 6 Summit categories
+    checkinOpen = true;
+    const loaded = await fetch(formUrl);
+    assert.equal(loaded.status, 200);
+    const { data } = await loaded.json();
+    assert.equal(data.type, 'walk-in');
+    assert.equal(data.sessions.length, 1);
+    assert.equal(data.sessions[0].id, sessionId);
+    assert.equal(data.participantCategories.length, 6);
+
+    // Submit requires forms key & validates Summit category + student number
+    assert.equal((await fetch(submitUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) })).status, 401);
+    assert.equal((await fetch(submitUrl, { method: 'POST', headers: formHeaders, body: JSON.stringify({ session_id: sessionId, email: 'w@example.test', full_name: 'Walk In', metadata: {} }) })).status, 400);
+
+    const submitted = await fetch(submitUrl, {
+      method: 'POST',
+      headers: formHeaders,
+      body: JSON.stringify({
+        session_id: sessionId,
+        email: 'walkin@example.test',
+        full_name: 'Juan Dela Cruz',
+        metadata: { participant_category: 'Computer Science Student', student_number: '26-0099' },
+      }),
+    });
+    assert.equal(submitted.status, 201);
+    assert.equal(submission.name, 'submit_scheduled_walkin');
+    assert.equal(submission.payload.p_session, sessionId);
+    assert.equal(submission.payload.p_data.role_id, roleId);
+    assert.deepEqual(submission.payload.p_data.metadata, {
+      participant_category: 'Computer Science Student',
+      student_number: '26-0099',
+      student_program: 'Computer Science',
+    });
+    const receipt = await submitted.json();
+    assert.equal(receipt.data.source, 'walk-in');
+    assert.equal(receipt.data.checkin_id, 'walkin-receipt');
+  } finally {
+    walkinOpen = false;
+    checkinOpen = false;
+    hostedSummitAttendance = false;
+    sharedPreRegistration = undefined;
+    delete process.env.ZAPROLL_WEBFORM_BASE_URL;
   }
 });

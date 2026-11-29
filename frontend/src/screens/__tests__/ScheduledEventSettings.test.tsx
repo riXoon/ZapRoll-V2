@@ -409,6 +409,7 @@ test('shared-capacity Setup edits a venue once and shows the inherited limit in 
   expect(await screen.findByText('100 seats total')).toBeTruthy();
   expect(workspaceRequest).toHaveBeenCalledWith('/summit/actions/venue', {
     id: 'hall', name: 'Auditorium', capacity: 100, role_caps: { student: 100 },
+    expected_venue: { name: 'Auditorium', capacity: 500, role_caps: { student: 500 } },
   });
   for (const title of ['Morning', 'Afternoon']) {
     fireEvent.press(screen.getByLabelText(`Edit ${title}`));
@@ -489,4 +490,171 @@ test('adds a quota inline, preserves the event identity, and shows pre-registrat
     id: 'role-id', name: 'Faculty', registration_capacity: 20, required_fields: [], student_priority: false,
     registration_url: undefined,
   });
+});
+
+test('Check-in opens per-session roster, runs server-side student lookup, and displays rostered sessions', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
+  const session = { id: 'morning', venue_id: 'hall', title: 'Opening Morning', capacity: 100, reserved: 25,
+    starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', attendance_open_override: true };
+  const workspace = { event, roles: [], venues: [{ id: 'hall', name: 'Auditorium', capacity: 100, role_caps: {} }], sessions: [session] };
+  const request = jest.mocked(workspaceRequest);
+  request
+    .mockResolvedValueOnce(workspace)
+    .mockResolvedValueOnce({
+      people: [{
+        id: 'p1', full_name: 'Ana Cruz', email: 'ana@example.test', student_number: '26-0042',
+        role_id: 'student', source: 'pre-reg', participant_category: 'Computer Science Student',
+        sessions: [{ id: 'morning', title: 'Opening Morning', checked_in: true }],
+      }],
+      next: null,
+    })
+    .mockResolvedValueOnce({
+      people: [{
+        id: 'p1', full_name: 'Ana Cruz', email: 'ana@example.test', student_number: '26-0042',
+        role_id: 'student', source: 'pre-reg', participant_category: 'Computer Science Student',
+        sessions: [{ id: 'morning', title: 'Opening Morning', checked_in: true }],
+      }],
+      next: null,
+    });
+
+  render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="event-day" />);
+  fireEvent.press(await screen.findByRole('button', { name: 'View roster for Opening Morning' }));
+  expect(await screen.findByText('Opening Morning roster')).toBeTruthy();
+  expect(screen.getByText('26-0042 · ana@example.test')).toBeTruthy();
+  expect(screen.getByText('✓ Opening Morning')).toBeTruthy();
+  expect(request).toHaveBeenCalledWith('/summit/participants?sessionId=morning');
+
+  fireEvent.changeText(screen.getByLabelText('Search participant records'), '26-0042');
+  fireEvent.press(screen.getByLabelText('Search server'));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/summit/participants?sessionId=morning&q=26-0042'));
+});
+
+test('Feedback tab exports per-session feedback CSV using sessionId query', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
+  const session = { id: 'morning', venue_id: 'hall', title: 'Opening Morning', capacity: 100,
+    starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', feedback_url: 'https://forms.example/eval' };
+  const request = jest.mocked(workspaceRequest);
+  request.mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [session] })
+    .mockResolvedValueOnce('header\nrow');
+
+  render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="post-event" />);
+  fireEvent.press(await screen.findByRole('button', { name: 'Export feedback for Opening Morning' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/summit/report/feedback?sessionId=morning'));
+});
+
+test('shared-capacity Venue modal blocks lowering capacity below linked session reservations and opens SessionEditor stack screen', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null,
+    shared_venue_capacity: true } as const;
+  const venue = { id: 'hall', name: 'Auditorium', capacity: 100, role_caps: { student: 100 } };
+  const session = { id: 'morning', title: 'Opening Morning', venue_id: 'hall', capacity: 100, reserved: 60,
+    checkins: [{ count: 15 }], role_caps: { student: 100 }, reserved_students: 0,
+    starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z' };
+  const workspace = {
+    event, venues: [venue], sessions: [session],
+    roles: [{ id: 'student', name: 'Student', registration_capacity: 100, required_fields: [], student_priority: true }],
+  };
+  jest.mocked(workspaceRequest).mockResolvedValueOnce(workspace);
+  const navigate = jest.fn();
+  render(<ScheduledEventSettings event={event} navigation={{ navigate } as never} activeTab="setup" />);
+
+  fireEvent.press(await screen.findByLabelText('Edit Auditorium'));
+  expect(screen.getByText('Linked sessions (1)')).toBeTruthy();
+  expect(screen.getByText('Opening Morning · 60 reserved · 15 checked in')).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText('Total venue capacity'), '40');
+  expect(screen.getByText(/Capacity cannot be lower than 60 seats/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Save venue' })).toBeDisabled();
+  fireEvent.press(screen.getByText('Cancel'));
+
+  fireEvent.press(screen.getByLabelText('Edit Opening Morning'));
+  expect(navigate).toHaveBeenCalledWith('SessionEditor', expect.objectContaining({
+    eventId: 'summit',
+    isSetup: true,
+    sharedVenueCapacity: true,
+    isEditing: true,
+  }));
+});
+
+test('Participant records clearly distinguish Checked in, Partial multi-day, and Pre-registered with day labels', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
+  const sessions = [
+    { id: 'day1', venue_id: 'hall', title: 'Opening Morning', capacity: 100,
+      starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z' },
+    { id: 'day2', venue_id: 'hall', title: 'Hackathon', capacity: 100,
+      starts_at: '2026-12-03T00:30:00Z', ends_at: '2026-12-03T04:00:00Z' },
+  ];
+  const request = jest.mocked(workspaceRequest);
+  request
+    .mockResolvedValueOnce({
+      people: [
+        {
+          id: 'checked-person', full_name: 'Ana Cruz', email: 'ana@example.test', source: 'pre-reg', role_id: 'student',
+          sessions: [
+            { id: 'day1', title: 'Opening Morning', starts_at: '2026-12-02T00:30:00Z', checked_in: true },
+            { id: 'day2', title: 'Hackathon', starts_at: '2026-12-03T00:30:00Z', checked_in: true },
+          ],
+        },
+        {
+          id: 'partial-person', full_name: 'Cara Reyes', email: 'cara@example.test', source: 'pre-reg', role_id: 'student',
+          sessions: [
+            { id: 'day1', title: 'Opening Morning', starts_at: '2026-12-02T00:30:00Z', checked_in: true },
+            { id: 'day2', title: 'Hackathon', starts_at: '2026-12-03T00:30:00Z', checked_in: false },
+          ],
+        },
+        {
+          id: 'pending-person', full_name: 'Ben Santos', email: 'ben@example.test', source: 'pre-reg', role_id: 'student',
+          sessions: [
+            { id: 'day1', title: 'Opening Morning', starts_at: '2026-12-02T00:30:00Z', checked_in: false },
+          ],
+        },
+      ],
+      next: null,
+    })
+    .mockResolvedValueOnce({ event, roles: [], venues: [], sessions });
+
+  render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="pre-reg" showParticipants />);
+  expect(await screen.findByText('✓ Checked in (2/2)')).toBeTruthy();
+  expect(screen.getByText('◐ 1/2 checked in')).toBeTruthy();
+  expect(screen.getByText('○ Pre-registered')).toBeTruthy();
+  expect(screen.getByText('Partial')).toBeTruthy();
+  expect(screen.getAllByText('✓ Dec 2 · Opening Morning').length).toBe(2);
+  expect(screen.getByText('○ Dec 3 · Hackathon')).toBeTruthy();
+
+  fireEvent.press(screen.getByRole('tab', { name: 'Checked in' }));
+  expect(screen.getByText('Ana Cruz')).toBeTruthy();
+  expect(screen.getByText('Cara Reyes')).toBeTruthy();
+  expect(screen.queryByText('Ben Santos')).toBeNull();
+
+  fireEvent.press(screen.getByRole('tab', { name: 'Pre-registered' }));
+  expect(screen.getByText('Ben Santos')).toBeTruthy();
+  expect(screen.queryByText('Ana Cruz')).toBeNull();
+  expect(screen.queryByText('Cara Reyes')).toBeNull();
+});
+
+test('Check-in shows a single Walk-in Check-in card with Open/Closed switch and event-wide QR', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null,
+    walkin_open: false } as const;
+  const walkinUrl = 'https://synergy-zaproll.vercel.app/forms/summit?type=walk-in';
+  const walkinQr = `${walkinUrl}&eventId=summit`;
+  const navigate = jest.fn();
+  const request = jest.mocked(workspaceRequest);
+  request
+    .mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [], walkin_url: walkinUrl, walkin_qr_url: walkinQr })
+    .mockResolvedValueOnce({ id: 'summit', walkin_open: true });
+
+  render(<ScheduledEventSettings event={event} navigation={{ navigate } as never} activeTab="event-day" />);
+  const toggle = await screen.findByLabelText('Walk-in check-in open');
+  fireEvent(toggle, 'valueChange', true);
+  expect(await screen.findByText('Accepting walk-ins for open sessions')).toBeTruthy();
+  expect(request).toHaveBeenCalledWith('/summit/actions/walkin-status', { open: true });
+
+  fireEvent.press(screen.getByLabelText('Walk-in check-in QR code'));
+  expect(navigate).toHaveBeenCalledWith('QRGenerator', expect.objectContaining({
+    url: walkinQr,
+    type: 'walkin',
+  }));
 });

@@ -30,9 +30,14 @@ type Session = {
 };
 const summitOpeningMorningId = 'bde8d1a2-b528-483b-9542-d15fabff3cd5';
 const summitOpeningAfternoonId = '9754bb37-ac85-46ab-8261-3ce97e6c488f';
+type PersonSession = {
+  id: string; title: string; starts_at?: string; rostered?: boolean; checked_in: boolean;
+};
 type Person = {
   id: string; full_name: string; email: string; role_id: string; source: string;
+  student_number?: string | null;
   participant_category?: string | null; participant_category_other?: string | null;
+  sessions?: PersonSession[];
 };
 type ParticipantPage = {
   people: Person[]; next: string | null; categories?: string[]; categoryCounts?: Record<string, number>;
@@ -44,11 +49,13 @@ function participantCategoryLabel(category: string, counts?: Record<string, numb
 }
 type SettingsEvent = SelectedEvent & {
   pre_reg_manual?: boolean; pre_reg_open?: boolean; student_pre_registration_only?: boolean;
-  shared_venue_capacity?: boolean;
+  shared_venue_capacity?: boolean; walkin_open?: boolean;
 };
 type Workspace = {
   event: SettingsEvent; roles: Role[]; venues: Venue[]; sessions: Session[];
   pre_registration_url?: string | null;
+  walkin_url?: string | null;
+  walkin_qr_url?: string | null;
   google_forms_registration_url?: string;
   registration_categories?: string[];
 };
@@ -59,6 +66,13 @@ type VenueResize = {
   affected_sessions: Record<string, Pick<Session, 'capacity' | 'role_caps'>>;
 };
 type PickerMode = 'date' | 'datetime' | 'time';
+
+function shortDayLabel(iso?: string) {
+  if (!iso) return '';
+  const day = localDateTime(iso, 'Asia/Manila').slice(0, 10);
+  if (!day) return '';
+  return new Date(day + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
 
 function dayLabel(day: string) {
   return new Date(day + 'T12:00:00').toLocaleDateString(undefined, {
@@ -295,19 +309,35 @@ const registration = StyleSheet.create({
   searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, backgroundColor: palette.canvas, borderColor: '#334155', borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, marginBottom: 10 },
   searchInput: { flex: 1, color: palette.text, fontSize: 15, minHeight: 46, paddingVertical: 8 },
   clearSearch: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 6 },
-  sourceChips: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  sourceChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
   sourceChip: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 10, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge },
   sourceChipActive: { backgroundColor: palette.blue.surface, borderColor: palette.blue.edge },
+  sourceChipCheckedActive: { backgroundColor: palette.emerald.surface, borderColor: palette.emerald.edge },
+  sourceChipPendingActive: { backgroundColor: palette.amber.surface, borderColor: palette.amber.edge },
   sourceChipText: { color: palette.muted, fontSize: 13, fontWeight: '600' },
   sourceChipTextActive: { color: palette.blue.ink, fontWeight: '700' },
-  personRow: { paddingVertical: 12, gap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.edge },
+  statusSummaryRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  statusSummaryCard: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge },
+  statusSummaryLabel: { color: palette.muted, fontSize: 12, fontWeight: '600' },
+  statusSummaryCount: { fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  personRow: { padding: 12, borderRadius: 14, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.edge, borderLeftWidth: 4, borderLeftColor: '#475569', gap: 5, marginBottom: 10 },
+  personRowPartial: { borderColor: '#1e3a5f', borderLeftColor: palette.blue.edge, backgroundColor: '#0a172b' },
+  personRowChecked: { borderColor: '#134e4a', borderLeftColor: palette.emerald.edge, backgroundColor: '#071c19' },
   personTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   personName: { flex: 1, color: palette.text, fontSize: 15, fontWeight: '700' },
   personMeta: { color: palette.muted, fontSize: 13 },
-  sourcePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7 },
-  sourcePreReg: { backgroundColor: palette.emerald.surface },
-  sourceWalkIn: { backgroundColor: palette.amber.surface },
-  sourcePillText: { fontSize: 12, fontWeight: '700' },
+  statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: 1 },
+  statusBadgeChecked: { backgroundColor: palette.emerald.surface, borderColor: palette.emerald.edge },
+  statusBadgePartial: { backgroundColor: palette.blue.surface, borderColor: palette.blue.edge },
+  statusBadgePending: { backgroundColor: palette.amber.surface, borderColor: palette.amber.edge },
+  statusBadgeText: { fontSize: 12, fontWeight: '700' },
+  searchActionBtn: { minHeight: 36, paddingHorizontal: 10, borderRadius: 9, backgroundColor: palette.blue.surface, borderWidth: 1, borderColor: palette.blue.edge, justifyContent: 'center' },
+  searchActionText: { color: palette.blue.ink, fontSize: 12, fontWeight: '700' },
+  sessionBadges: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  sessionBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: '#111d32', borderWidth: 1, borderColor: '#334155' },
+  sessionBadgeChecked: { backgroundColor: palette.emerald.surface, borderColor: palette.emerald.edge },
+  sessionBadgeText: { color: palette.secondary, fontSize: 11, fontWeight: '600' },
+  sessionBadgeCheckedText: { color: palette.emerald.ink, fontWeight: '700' },
 });
 
 function EditControl({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) {
@@ -371,10 +401,11 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const [chosenDay, setChosenDay] = useState<string | null>(null);
   const [chosenVenueId, setChosenVenueId] = useState<string | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
-  const [participants, setParticipants] = useState<(ParticipantPage & { category?: string }) | null>(null);
+  const [participants, setParticipants] = useState<(ParticipantPage & { category?: string; sessionId?: string; query?: string }) | null>(null);
   const [showParticipantCategories, setShowParticipantCategories] = useState(false);
+  const [showParticipantSessions, setShowParticipantSessions] = useState(false);
   const [participantQuery, setParticipantQuery] = useState('');
-  const [participantSource, setParticipantSource] = useState<'all' | 'pre-reg' | 'walk-in'>('all');
+  const [participantSource, setParticipantSource] = useState<'all' | 'checked-in' | 'pre-reg' | 'walk-in'>('all');
   const [showSessionAdvanced, setShowSessionAdvanced] = useState(false);
   const [staffCheckin, setStaffCheckin] = useState<{
     session: Session; identity: string; error?: string; receipt?: string;
@@ -402,20 +433,25 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     setSelected(await workspaceRequest<Workspace>(`/${event.id}`));
   }, [event.id]);
 
-  const loadParticipants = useCallback((after?: string, category?: string) => perform(async () => {
+  const loadParticipants = useCallback((after?: string, category?: string, sessionId?: string, q?: string) => perform(async () => {
     const params: string[] = [];
     if (after) params.push(`after=${encodeURIComponent(after)}`);
     if (category) params.push(`category=${encodeURIComponent(category)}`);
+    if (sessionId) params.push(`sessionId=${encodeURIComponent(sessionId)}`);
+    const trimmedQuery = q?.trim();
+    if (trimmedQuery) params.push(`q=${encodeURIComponent(trimmedQuery)}`);
     const query = params.join('&');
     const [page] = await Promise.all([
       workspaceRequest<ParticipantPage>(`/${event.id}/participants${query ? `?${query}` : ''}`),
-      after || category ? Promise.resolve() : refresh(),
+      after || category || sessionId || trimmedQuery ? Promise.resolve() : refresh(),
     ]);
     setParticipants(current => ({
-      ...page, category, people: after && current ? [...current.people, ...page.people] : page.people,
+      ...page, category, sessionId, query: trimmedQuery || undefined,
+      people: after && current ? [...current.people, ...page.people] : page.people,
       categoryCounts: page.categoryCounts ?? current?.categoryCounts,
     }));
     setShowParticipantCategories(false);
+    setShowParticipantSessions(false);
   }), [event.id, perform, refresh]);
 
   useFocusEffect(useCallback(() => {
@@ -461,8 +497,20 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
       registration_url: selected.pre_registration_url || v.registration_url,
       required_fields: (v.required_fields || '').split(',').map(value => value.trim()).filter(Boolean),
     });
-    if (action === 'venue') Object.assign(body, { name: v.name, capacity: count(v.capacity) },
-      resize ?? { role_caps: roleCaps(v) });
+    if (action === 'venue') {
+      const existingVenue = selected.venues.find(item => item.id === v.id);
+      Object.assign(body, { name: v.name, capacity: count(v.capacity) },
+        resize ?? {
+          role_caps: roleCaps(v),
+          ...(selected.event.shared_venue_capacity && existingVenue && {
+            expected_venue: {
+              name: existingVenue.name,
+              capacity: existingVenue.capacity,
+              role_caps: existingVenue.role_caps,
+            },
+          }),
+        });
+    }
     if (action === 'session') Object.assign(body, {
       title: v.title, venue_id: v.venue_id,
       ...(!selected.event.shared_venue_capacity && { capacity: count(v.capacity), role_caps: roleCaps(v) }),
@@ -542,17 +590,54 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
 
   const capacityValues = (caps: Record<string, number>) => Object.fromEntries(Object.entries(caps).map(([id, value]) => [`cap-${id}`, String(value)]));
   const editSession = (day: string, session?: Session) => {
+    const initial = {
+      id: session?.id || newEventRequestId(),
+      day,
+      title: session?.title || '',
+      venue_id: session?.venue_id || '',
+      capacity: session ? String(session.capacity) : '',
+      reserved_students: String(session?.reserved_students ?? 0),
+      attendance_url: session?.attendance_url || '',
+      feedback_url: session?.feedback_url || '',
+      starts_at: session ? localDateTime(session.starts_at, 'Asia/Manila') : '',
+      ends_at: session ? localDateTime(session.ends_at, 'Asia/Manila') : '',
+      checkin_opens_at: session ? localDateTime(session.checkin_opens_at, 'Asia/Manila') : '',
+      walkins_open_at: session ? localDateTime(session.walkins_open_at, 'Asia/Manila') : '',
+      role_caps: session?.role_caps || {},
+      checkedInCount: session?.checkins?.[0]?.count ?? 0,
+      reservedCount: session?.reserved ?? session?.reservations?.[0]?.count ?? 0,
+    };
+    if (selected && typeof navigation?.navigate === 'function') {
+      const isSummitReg = Boolean(selected.registration_categories?.length);
+      const isStudentOnly = !isSummitReg && selected.event.student_pre_registration_only === true;
+      const visibleRoles = selected.roles.filter(role => !isStudentOnly || role.name.trim().toLowerCase() === 'student');
+      const hiddenRoleCap = isStudentOnly
+        ? selected.roles.filter(role => !visibleRoles.includes(role))
+          .reduce((sum, role) => sum + Number(session?.role_caps?.[role.id] || 0), 0)
+        : 0;
+      navigation.navigate('SessionEditor', {
+        eventId: selected.event.id,
+        eventName: selected.event.name,
+        isSetup,
+        sharedVenueCapacity: selected.event.shared_venue_capacity === true,
+        venues: selected.venues,
+        savedRoles: visibleRoles.map(({ id, name }) => ({ id, name })),
+        otherAllocated: hiddenRoleCap,
+        isEditing: Boolean(session),
+        initial,
+      });
+      return;
+    }
     setShowSessionAdvanced(false);
     setEditor({
       action: 'session',
       values: {
-        id: session?.id || newEventRequestId(), day, title: session?.title || '', venue_id: session?.venue_id || '',
-        capacity: session ? String(session.capacity) : '', reserved_students: String(session?.reserved_students ?? 0),
-        attendance_url: session?.attendance_url || '', feedback_url: session?.feedback_url || '',
-        ...Object.fromEntries(['starts_at', 'ends_at', 'checkin_opens_at', 'walkins_open_at'].map(key => [
-          key, session ? localDateTime(session[key as keyof Session] as string, 'Asia/Manila') : '',
-        ])),
-        ...capacityValues(session?.role_caps || {}),
+        id: initial.id, day: initial.day, title: initial.title, venue_id: initial.venue_id,
+        capacity: initial.capacity, reserved_students: initial.reserved_students,
+        attendance_url: initial.attendance_url, feedback_url: initial.feedback_url,
+        starts_at: initial.starts_at, ends_at: initial.ends_at,
+        checkin_opens_at: initial.checkin_opens_at, walkins_open_at: initial.walkins_open_at,
+        ...capacityValues(initial.role_caps),
       },
     });
   };
@@ -647,6 +732,10 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const toggleRegistration = (open: boolean) => perform(async () => {
     const saved = await workspaceRequest<SettingsEvent>(`/${event.id}/actions/pre-reg-status`, { open });
     setSelected(workspace => workspace && ({ ...workspace, event: saved }));
+  });
+  const toggleWalkin = (open: boolean) => perform(async () => {
+    const saved = await workspaceRequest<{ id: string; walkin_open: boolean }>(`/${event.id}/actions/walkin-status`, { open });
+    setSelected(workspace => workspace && ({ ...workspace, event: { ...workspace.event, walkin_open: saved.walkin_open } }));
   });
   const enableRegistrationCategories = () => perform(async () => {
     const saved = await workspaceRequest<SettingsEvent>(`/${event.id}/actions/enable-registration-categories`, {});
@@ -1078,6 +1167,13 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                           <Text style={[registration.exportPillText, { color: palette.emerald.ink }]}>Staff check-in</Text>
                         </TouchableOpacity>}
                       {!isSetup && (
+                        <TouchableOpacity style={registration.ghostPill} accessibilityRole="button" accessibilityLabel={`View roster for ${session.title}`} disabled={busy}
+                          onPress={() => { setParticipantQuery(''); void loadParticipants(undefined, undefined, session.id); }}>
+                          <Users size={14} color={palette.blue.ink} />
+                          <Text style={[registration.ghostPillText, { color: palette.blue.ink }]}>Roster</Text>
+                        </TouchableOpacity>
+                      )}
+                      {!isSetup && (
                         <TouchableOpacity style={registration.ghostPill} accessibilityRole="button" disabled={busy} onPress={() => void share('attendance', session.id)}>
                           <Download size={14} color={palette.muted} />
                           <Text style={registration.ghostPillText}>Export session attendance</Text>
@@ -1098,12 +1194,48 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           {isSetup && editable && <Action add title="Add event day" disabled={busy || !!editor}
             onPress={() => setDatePicker({ key: 'add-day', mode: 'date' })} />}
         </Card>
+        {!isSetup && (selected.walkin_url || selected.event.walkin_open !== undefined) && (() => {
+          const walkinOpen = Boolean(selected.event.walkin_open);
+          return <Card collapsible tone={palette.emerald}
+            summary={`${walkinOpen ? 'Open' : 'Closed'} · 1 event-wide QR`}
+            title="Walk-in Check-in" icon={QrCode}>
+            <View style={registration.statusRow}>
+              <View style={registration.copy}>
+                <View style={registration.statusBadgeRow}>
+                  <View style={[registration.statusPill, walkinOpen ? registration.statusPillOpen : registration.statusPillClosed]}>
+                    <Text style={[registration.statusPillText, walkinOpen ? registration.open : registration.closed]}>
+                      {walkinOpen ? 'Open' : 'Closed'}
+                    </Text>
+                  </View>
+                  <Text style={registration.detail}>
+                    {walkinOpen ? 'Accepting walk-ins for open sessions' : 'Turn on to accept walk-ins'}
+                  </Text>
+                </View>
+              </View>
+              <Switch accessibilityLabel="Walk-in check-in open"
+                disabled={busy || !editable || selected.event.lifecycle !== 'active'}
+                value={walkinOpen} onValueChange={toggleWalkin}
+                trackColor={{ false: '#334155', true: palette.emerald.edge }} />
+            </View>
+            <Text style={registration.detail}>
+              One QR code for the registration desk. Walk-ins pick an open session with available seats and check in immediately.
+            </Text>
+            {editable && selected.walkin_url && (
+              <View style={{ marginTop: 8 }}>
+                <FormLink label="Walk-in check-in" value={selected.walkin_url}
+                  qr={selected.walkin_qr_url || selected.walkin_url}
+                  onPress={url => showQr(url, `${selected.event.name} Walk-in Check-in`, 'walkin')} />
+              </View>
+            )}
+          </Card>;
+        })()}
         {!isSetup && editable && <FormBuilderCard tone={palette.amber} title="Attendance Form Builder"
           summary={`${attendanceSessions.length} ${attendanceSessions.length === 1 ? 'session' : 'sessions'}`}
           action="Design Attendance Form"
           prompt="Choose a session" empty="Add a session in Setup to design its attendance form."
           disabled={busy} choices={sessionFormChoices('attendance')} />}
-        {!isSetup && <Card collapsible summary="Export all check-ins" tone={palette.amber} title="Attendance Records" icon={ClipboardCheck}>
+        {!isSetup && <Card collapsible summary="Lookup & CSV export" tone={palette.amber} title="Attendance Records" icon={ClipboardCheck}>
+          <Action title="Help-desk participant lookup" disabled={busy} onPress={() => { setParticipantQuery(''); void loadParticipants(); }} />
           <ExportControl title="Export all attendance" disabled={busy} onPress={() => void share('attendance')} />
         </Card>}
       </>}
@@ -1154,7 +1286,13 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                   id: session.id, feedback_url: session.feedback_url || '',
                 } })} />}
               </View>
-              <FormLink label="Optional feedback form" value={session.feedback_url} qr={editable ? session.feedback_qr_url : null} onPress={url => showQr(url, session.title + ' feedback', 'session-eval')} />
+              <View style={registration.sessionActionBar}>
+                <FormLink label="Optional feedback form" value={session.feedback_url} qr={editable ? session.feedback_qr_url : null} onPress={url => showQr(url, session.title + ' feedback', 'session-eval')} />
+                <TouchableOpacity style={registration.ghostPill} accessibilityRole="button" accessibilityLabel={`Export feedback for ${session.title}`} disabled={busy} onPress={() => void share('feedback', session.id)}>
+                  <Download size={14} color={palette.muted} />
+                  <Text style={registration.ghostPillText}>Export session feedback</Text>
+                </TouchableOpacity>
+              </View>
             </View>;
           })}
           {!!selected.sessions.length && !feedbackSessions.length && (
@@ -1235,8 +1373,17 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           expected_venue: { name: venue.name, capacity: venue.capacity, role_caps: venue.role_caps },
           affected_sessions: Object.fromEntries(affected.map(({ id, capacity, role_caps }) => [id, { capacity, role_caps }])),
         } : undefined;
+        const linkedSessions = venue ? (sessionsByVenue.get(venue.id) ?? []) : [];
+        const sessionOccupancy = linkedSessions.map(session => {
+          const reserved = session.reserved ?? session.reservations?.[0]?.count ?? 0;
+          const checkedIn = session.checkins?.[0]?.count ?? 0;
+          return { session, reserved, checkedIn, occupied: Math.max(reserved, checkedIn) };
+        });
+        const belowOccupancy = sharedVenueCapacity && total > 0
+          ? sessionOccupancy.find(item => total < item.occupied)
+          : undefined;
         const largerSession = affected[0];
-        const cannotSave = busy || (!resize && (exceedsCapacity || (!sharedVenueCapacity && !!largerSession)));
+        const cannotSave = busy || Boolean(belowOccupancy) || (!resize && (exceedsCapacity || (!sharedVenueCapacity && !!largerSession)));
         const liveAllocated = (allStudentSeats ? total : studentSeats) + otherAllocated;
         const overTotal = total > 0 && liveAllocated > total;
 
@@ -1276,6 +1423,19 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                   {sharedVenueCapacity && <Text style={registration.detail}>
                     {allStudentSeats ? 'Each session in this venue uses this seat limit for students.' : 'Each session in this venue uses these seat and role limits.'}
                   </Text>}
+                  {sharedVenueCapacity && sessionOccupancy.length > 0 && <View style={setupStyles.allocPreview}>
+                    <Text style={theme.label}>Linked sessions ({sessionOccupancy.length})</Text>
+                    {sessionOccupancy.map(({ session, reserved, checkedIn, occupied }) => {
+                      const conflict = total > 0 && total < occupied;
+                      return <Text key={session.id} style={conflict ? styles.error : registration.detail}>
+                        {session.title} · {reserved.toLocaleString()} reserved · {checkedIn.toLocaleString()} checked in
+                        {conflict ? ` (needs at least ${occupied.toLocaleString()})` : ''}
+                      </Text>;
+                    })}
+                  </View>}
+                  {belowOccupancy && <Text accessibilityRole="alert" style={styles.error}>
+                    Capacity cannot be lower than {belowOccupancy.occupied.toLocaleString()} seats already reserved or checked in for {belowOccupancy.session.title}.
+                  </Text>}
                   {studentOnly && total > 0 && !resize && !allStudentSeats && <Text accessibilityRole={exceedsCapacity ? 'alert' : undefined}
                     style={exceedsCapacity ? styles.error : registration.detail}>
                     {exceedsCapacity ? `Student capacity cannot exceed ${studentLimit.toLocaleString()} seats.`
@@ -1311,7 +1471,7 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         );
       })()}
 
-      {/* Focused Session Editor Sheet */}
+      {/* Fallback Inline Session Editor (dedicated SessionEditor stack screen is used when navigation is present) */}
       {sessionEditor && (() => {
         const existingSession = selected?.sessions.find(session => session.id === sessionEditor.values.id);
         const checkedInCount = existingSession?.checkins?.[0]?.count ?? 0;
@@ -1323,102 +1483,97 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         ].filter(Boolean).join(' · ');
 
         return (
-          <Modal visible transparent animationType="slide" onRequestClose={() => !busy && setEditor(null)}>
-            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
-              <View style={setupStyles.sheetContainer}>
-                <View style={setupStyles.sheetHeader}>
-                  <View style={registration.copy}>
-                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>{existingSession ? 'Edit session' : 'New session'}</Text>
-                    <Text style={setupStyles.sheetSub}>{dayLabel(sessionEditor.values.day)} · Manila time</Text>
-                  </View>
-                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close session editor" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCloseBtn}>
-                    <Text style={setupStyles.sheetCloseText}>Close</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={setupStyles.sheetBody}>
-                  {isSetup && <>
-                    {field('title', 'Session title')}
-                    <View>
-                      <Text style={theme.label}>Venue</Text>
-                      <View style={setupStyles.venueChips}>
-                        {selected?.venues.map(venue => {
-                          const chosen = sessionEditor.values.venue_id === venue.id;
-                          return <TouchableOpacity key={venue.id} accessibilityRole="radio" accessibilityState={{ checked: chosen }}
-                            disabled={busy} style={[setupStyles.venueChip, chosen && setupStyles.venueChipActive]}
-                            onPress={() => !chosen && setEditor({ ...sessionEditor, values: {
-                              ...Object.fromEntries(Object.entries(sessionEditor.values).filter(([key]) => !key.startsWith('cap-'))),
-                              venue_id: venue.id, capacity: String(venue.capacity),
-                              ...capacityValues(Object.fromEntries(savedRoles.filter(role => role.id in venue.role_caps)
-                                .map(role => [role.id, venue.role_caps[role.id]]))),
-                            } })}>
-                            <Text style={[setupStyles.venueChipText, chosen && setupStyles.venueChipTextActive]}>
-                              {chosen ? '✓ ' : ''}{venue.name}
-                            </Text>
-                          </TouchableOpacity>;
-                        })}
-                      </View>
-                    </View>
-                  </>}
-
-                  <View style={setupStyles.twoCol}>
-                    <View style={setupStyles.col}>{dateField('starts_at', 'Session starts', 'time')}</View>
-                    <View style={setupStyles.col}>{dateField('ends_at', 'Session ends', 'time')}</View>
-                  </View>
-
-                  {isSetup && (
-                    <View style={setupStyles.allocPreview}>
-                      <View style={registration.quotas}>
-                        <Text style={theme.label}>{sharedVenueCapacity ? 'Session seating' : 'Session capacity'}</Text>
-                        <Text style={registration.detail}>Checked in: {checkedInCount}</Text>
-                      </View>
-                      {sharedVenueCapacity ? <Text style={registration.detail}>
-                        {sessionVenue ? `${sessionVenue.capacity.toLocaleString()} seats from ${sessionVenue.name}` : 'Choose a venue to set the seat limit.'}
-                      </Text> : <>
-                        {field('capacity', 'Total capacity', true)}
-                        {savedRoles.map(role => field(`cap-${role.id}`, `${role.name} capacity`, true))}
-                        {otherAllocated > 0 && <Text style={registration.detail}>{otherAllocated} seats in existing allocations</Text>}
-                      </>}
-                    </View>
-                  )}
-
-                  <TouchableOpacity accessibilityRole="button" aria-expanded={showSessionAdvanced}
-                    onPress={() => setShowSessionAdvanced(value => !value)} style={setupStyles.advancedToggle}>
-                    <View style={registration.copy}>
-                      <Text style={setupStyles.advancedTitle}>Advanced check-in &amp; links</Text>
-                      <Text style={setupStyles.advancedSub} numberOfLines={1}>{advSummary}</Text>
-                    </View>
-                    <ChevronRight color={palette.muted} size={18} style={showSessionAdvanced ? { transform: [{ rotate: '90deg' }] } : undefined} />
-                  </TouchableOpacity>
-
-                  {showSessionAdvanced && (
-                    <View style={setupStyles.advancedBody}>
-                      <View style={setupStyles.twoCol}>
-                        <View style={setupStyles.col}>{dateField('checkin_opens_at', 'Check-in opens', 'time', 'At start')}</View>
-                        <View style={setupStyles.col}>{dateField('walkins_open_at', 'Walk-ins open', 'time', 'No walk-ins')}</View>
-                      </View>
-                      {isSetup && field('reserved_students', 'Seats protected for pre-registered students', true)}
-                      {field('attendance_url', 'Attendance form URL (optional)')}
-                    </View>
-                  )}
-                </ScrollView>
-
-                <View style={setupStyles.sheetFooter}>
-                  <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCancelBtn}>
-                    <Text style={setupStyles.sheetCancelText}>Cancel</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: busy || (sharedVenueCapacity && !sessionVenue) }}
-                    disabled={busy || (sharedVenueCapacity && !sessionVenue)}
-                    style={[setupStyles.sheetSaveBtn, (busy || (sharedVenueCapacity && !sessionVenue)) && registration.inactive]}
-                    onPress={() => save(sessionEditor)}>
-                    <Save color="white" size={17} />
-                    <Text style={setupStyles.sheetSaveText}>Save session</Text>
-                  </TouchableOpacity>
-                </View>
+          <View style={setupStyles.editor}>
+            <View style={setupStyles.sheetHeader}>
+              <View style={registration.copy}>
+                <Text accessibilityRole="header" style={setupStyles.sheetTitle}>{existingSession ? 'Edit session' : 'New session'}</Text>
+                <Text style={setupStyles.sheetSub}>{dayLabel(sessionEditor.values.day)} · Manila time</Text>
               </View>
-              {datePickerModal}
-            </KeyboardAvoidingView>
-          </Modal>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close session editor" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCloseBtn}>
+                <Text style={setupStyles.sheetCloseText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={setupStyles.sheetBody}>
+              {isSetup && <>
+                {field('title', 'Session title')}
+                <View>
+                  <Text style={theme.label}>Venue</Text>
+                  <View style={setupStyles.venueChips}>
+                    {selected?.venues.map(venue => {
+                      const chosen = sessionEditor.values.venue_id === venue.id;
+                      return <TouchableOpacity key={venue.id} accessibilityRole="radio" accessibilityState={{ checked: chosen }}
+                        disabled={busy} style={[setupStyles.venueChip, chosen && setupStyles.venueChipActive]}
+                        onPress={() => !chosen && setEditor({ ...sessionEditor, values: {
+                          ...Object.fromEntries(Object.entries(sessionEditor.values).filter(([key]) => !key.startsWith('cap-'))),
+                          venue_id: venue.id, capacity: String(venue.capacity),
+                          ...capacityValues(Object.fromEntries(savedRoles.filter(role => role.id in venue.role_caps)
+                            .map(role => [role.id, venue.role_caps[role.id]]))),
+                        } })}>
+                        <Text style={[setupStyles.venueChipText, chosen && setupStyles.venueChipTextActive]}>
+                          {chosen ? '✓ ' : ''}{venue.name}
+                        </Text>
+                      </TouchableOpacity>;
+                    })}
+                  </View>
+                </View>
+              </>}
+
+              <View style={setupStyles.twoCol}>
+                <View style={setupStyles.col}>{dateField('starts_at', 'Session starts', 'time')}</View>
+                <View style={setupStyles.col}>{dateField('ends_at', 'Session ends', 'time')}</View>
+              </View>
+
+              {isSetup && (
+                <View style={setupStyles.allocPreview}>
+                  <View style={registration.quotas}>
+                    <Text style={theme.label}>{sharedVenueCapacity ? 'Session seating' : 'Session capacity'}</Text>
+                    <Text style={registration.detail}>Checked in: {checkedInCount}</Text>
+                  </View>
+                  {sharedVenueCapacity ? <Text style={registration.detail}>
+                    {sessionVenue ? `${sessionVenue.capacity.toLocaleString()} seats from ${sessionVenue.name}` : 'Choose a venue to set the seat limit.'}
+                  </Text> : <>
+                    {field('capacity', 'Total capacity', true)}
+                    {savedRoles.map(role => field(`cap-${role.id}`, `${role.name} capacity`, true))}
+                    {otherAllocated > 0 && <Text style={registration.detail}>{otherAllocated} seats in existing allocations</Text>}
+                  </>}
+                </View>
+              )}
+
+              <TouchableOpacity accessibilityRole="button" aria-expanded={showSessionAdvanced}
+                onPress={() => setShowSessionAdvanced(value => !value)} style={setupStyles.advancedToggle}>
+                <View style={registration.copy}>
+                  <Text style={setupStyles.advancedTitle}>Advanced check-in &amp; links</Text>
+                  <Text style={setupStyles.advancedSub} numberOfLines={1}>{advSummary}</Text>
+                </View>
+                <ChevronRight color={palette.muted} size={18} style={showSessionAdvanced ? { transform: [{ rotate: '90deg' }] } : undefined} />
+              </TouchableOpacity>
+
+              {showSessionAdvanced && (
+                <View style={setupStyles.advancedBody}>
+                  <View style={setupStyles.twoCol}>
+                    <View style={setupStyles.col}>{dateField('checkin_opens_at', 'Check-in opens', 'time', 'At start')}</View>
+                    <View style={setupStyles.col}>{dateField('walkins_open_at', 'Walk-ins open', 'time', 'No walk-ins')}</View>
+                  </View>
+                  {isSetup && field('reserved_students', 'Seats protected for pre-registered students', true)}
+                  {field('attendance_url', 'Attendance form URL (optional)')}
+                </View>
+              )}
+            </View>
+
+            <View style={setupStyles.sheetFooter}>
+              <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => setEditor(null)} style={setupStyles.sheetCancelBtn}>
+                <Text style={setupStyles.sheetCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: busy || (sharedVenueCapacity && !sessionVenue) }}
+                disabled={busy || (sharedVenueCapacity && !sessionVenue)}
+                style={[setupStyles.sheetSaveBtn, (busy || (sharedVenueCapacity && !sessionVenue)) && registration.inactive]}
+                onPress={() => save(sessionEditor)}>
+                <Save color="white" size={17} />
+                <Text style={setupStyles.sheetSaveText}>Save session</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         );
       })()}
 
@@ -1453,24 +1608,50 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         </Modal>
       )}
 
-      {/* Focused Participant Records Sheet */}
-      {participants && activeTab === 'pre-reg' && (() => {
+      {/* Focused Participant Records & Help-Desk Roster Sheet */}
+      {participants && (activeTab === 'pre-reg' || activeTab === 'event-day') && (() => {
+        const activeSessionFilter = selected?.sessions.find(s => s.id === participants.sessionId);
+        const getAttendanceState = (person: Person): 'checked' | 'partial' | 'pending' => {
+          const list = person.sessions ?? [];
+          if (activeSessionFilter) {
+            return list.some(s => s.id === activeSessionFilter.id && s.checked_in) ? 'checked' : 'pending';
+          }
+          const checkedCount = list.filter(s => s.checked_in).length;
+          if (checkedCount === 0) return 'pending';
+          if (list.length > 1 && checkedCount < list.length) return 'partial';
+          return 'checked';
+        };
         const normalizedQuery = participantQuery.trim().toLowerCase();
-        const filteredPeople = participants.people.filter(person => {
-          const sourceNorm = (person.source || '').toLowerCase();
-          if (participantSource === 'pre-reg' && sourceNorm.includes('walk')) return false;
-          if (participantSource === 'walk-in' && !sourceNorm.includes('walk')) return false;
-          if (!normalizedQuery) return true;
+        const searchMatchedPeople = participants.people.filter(person => {
+          if (!normalizedQuery || participants.query?.toLowerCase() === normalizedQuery) return true;
           const roleLabel = person.participant_category ?? selected?.roles.find(role => role.id === person.role_id)?.name ?? '';
-          return [person.full_name, person.email, roleLabel, person.participant_category_other]
+          return [person.full_name, person.email, person.student_number, roleLabel, person.participant_category_other]
             .filter(Boolean)
             .some(value => String(value).toLowerCase().includes(normalizedQuery));
         });
+        const fullCheckedTotal = searchMatchedPeople.filter(p => getAttendanceState(p) === 'checked').length;
+        const partialTotal = searchMatchedPeople.filter(p => getAttendanceState(p) === 'partial').length;
+        const checkedInTotal = fullCheckedTotal + partialTotal;
+        const pendingTotal = searchMatchedPeople.length - checkedInTotal;
+        const filteredPeople = searchMatchedPeople.filter(person => {
+          const sourceNorm = (person.source || '').toLowerCase();
+          const state = getAttendanceState(person);
+          if (participantSource === 'checked-in' && state === 'pending') return false;
+          if (participantSource === 'pre-reg' && (state !== 'pending' || sourceNorm.includes('walk'))) return false;
+          if (participantSource === 'walk-in' && !sourceNorm.includes('walk')) return false;
+          return true;
+        });
+        const runServerSearch = () => {
+          void loadParticipants(undefined, participants.category, participants.sessionId, participantQuery);
+        };
         const closeParticipants = () => {
           setParticipants(null);
           setParticipantQuery('');
           setParticipantSource('all');
-          navigation.setParams({ showParticipants: false });
+          setShowParticipantSessions(false);
+          if (typeof navigation?.setParams === 'function') {
+            navigation.setParams({ showParticipants: false });
+          }
         };
         return (
           <Modal visible transparent animationType="slide" onRequestClose={() => !busy && closeParticipants()}>
@@ -1478,7 +1659,9 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
               <View style={[setupStyles.sheetContainer, { maxHeight: '92%' }]}>
                 <View style={setupStyles.sheetHeader}>
                   <View style={registration.copy}>
-                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>Participant records</Text>
+                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>
+                      {activeSessionFilter ? `${activeSessionFilter.title} roster` : 'Participant records'}
+                    </Text>
                     <Text style={setupStyles.sheetSub}>
                       {filteredPeople.length === participants.people.length
                         ? `${participants.people.length.toLocaleString()} loaded`
@@ -1494,33 +1677,91 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                   <View style={registration.searchBox}>
                     <TextInput
                       accessibilityLabel="Search participant records"
-                      placeholder="Search name, email, or category"
+                      placeholder="Search name, email, or student number"
                       placeholderTextColor={palette.muted}
                       value={participantQuery}
                       onChangeText={setParticipantQuery}
+                      onSubmitEditing={runServerSearch}
+                      returnKeyType="search"
                       style={registration.searchInput}
                       autoCorrect={false}
                     />
                     {!!participantQuery && (
-                      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setParticipantQuery('')} style={registration.clearSearch}>
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => {
+                        setParticipantQuery('');
+                        if (participants.query) void loadParticipants(undefined, participants.category, participants.sessionId, '');
+                      }} style={registration.clearSearch}>
                         <Text style={registration.addText}>Clear</Text>
                       </TouchableOpacity>
                     )}
+                    <TouchableOpacity accessibilityRole="button" accessibilityLabel="Search server" disabled={busy}
+                      onPress={runServerSearch} style={registration.searchActionBtn}>
+                      <Text style={registration.searchActionText}>Search</Text>
+                    </TouchableOpacity>
                   </View>
+                  {searchMatchedPeople.length > 0 && (
+                    <View style={registration.statusSummaryRow}>
+                      <View style={[registration.statusSummaryCard, { borderColor: '#134e4a' }]}>
+                        <Text style={registration.statusSummaryLabel}>
+                          {!activeSessionFilter && partialTotal > 0 ? 'All days' : 'Checked in'}
+                        </Text>
+                        <Text style={[registration.statusSummaryCount, { color: palette.emerald.ink }]}>
+                          {(!activeSessionFilter && partialTotal > 0 ? fullCheckedTotal : checkedInTotal).toLocaleString()}
+                        </Text>
+                      </View>
+                      {!activeSessionFilter && partialTotal > 0 && (
+                        <View style={[registration.statusSummaryCard, { borderColor: '#1e3a5f' }]}>
+                          <Text style={registration.statusSummaryLabel}>Partial</Text>
+                          <Text style={[registration.statusSummaryCount, { color: palette.blue.ink }]}>
+                            {partialTotal.toLocaleString()}
+                          </Text>
+                        </View>
+                      )}
+                      <View style={[registration.statusSummaryCard, { borderColor: '#452c0a' }]}>
+                        <Text style={registration.statusSummaryLabel}>Not checked in</Text>
+                        <Text style={[registration.statusSummaryCount, { color: palette.amber.ink }]}>
+                          {pendingTotal.toLocaleString()}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
                   <View accessibilityRole="tablist" style={registration.sourceChips}>
                     {([
                       { key: 'all', label: 'All' },
-                      { key: 'pre-reg', label: 'Pre-Reg' },
+                      { key: 'checked-in', label: 'Checked in' },
+                      { key: 'pre-reg', label: 'Pre-registered' },
                       { key: 'walk-in', label: 'Walk-in' },
                     ] as const).map(option => {
                       const active = participantSource === option.key;
+                      const activeStyle = option.key === 'checked-in'
+                        ? registration.sourceChipCheckedActive
+                        : option.key === 'pre-reg'
+                          ? registration.sourceChipPendingActive
+                          : registration.sourceChipActive;
+                      const activeTextColor = option.key === 'checked-in'
+                        ? palette.emerald.ink
+                        : option.key === 'pre-reg'
+                          ? palette.amber.ink
+                          : palette.blue.ink;
                       return <TouchableOpacity key={option.key} accessibilityRole="tab" accessibilityState={{ selected: active }}
                         onPress={() => setParticipantSource(option.key)}
-                        style={[registration.sourceChip, active && registration.sourceChipActive]}>
-                        <Text style={[registration.sourceChipText, active && registration.sourceChipTextActive]}>{option.label}</Text>
+                        style={[registration.sourceChip, active && activeStyle]}>
+                        <Text style={[registration.sourceChipText, active && { color: activeTextColor, fontWeight: '700' }]}>
+                          {option.label}
+                        </Text>
                       </TouchableOpacity>;
                     })}
                   </View>
+                  {!!selected?.sessions.length && <>
+                    <Action title={activeSessionFilter ? `Session: ${activeSessionFilter.title}` : 'Filter by session'}
+                      expanded={showParticipantSessions}
+                      disabled={busy} onPress={() => setShowParticipantSessions(current => !current)} />
+                    {showParticipantSessions && [undefined, ...selected.sessions].filter(item => item?.id !== participants.sessionId).map(item =>
+                      <Action key={item?.id ?? 'all-sessions'}
+                        title={item ? item.title : 'All sessions'} disabled={busy}
+                        onPress={() => void loadParticipants(undefined, participants.category, item?.id, participantQuery)} />,
+                    )}
+                  </>}
                   {!!participants.categories?.length && <>
                     <Action title={participants.category
                       ? participantCategoryLabel(participants.category, participants.categoryCounts) : 'Filter by category'}
@@ -1529,30 +1770,77 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                     {showParticipantCategories && [undefined, ...participants.categories].filter(category => category !== participants.category).map(category =>
                       <Action key={category ?? 'all'}
                         title={category ? participantCategoryLabel(category, participants.categoryCounts) : 'All participant categories'} disabled={busy}
-                        onPress={() => void loadParticipants(undefined, category)} />,
+                        onPress={() => void loadParticipants(undefined, category, participants.sessionId, participantQuery)} />,
                     )}
                   </>}
                   {filteredPeople.map(person => {
                     const categoryName = person.participant_category ?? selected?.roles.find(role => role.id === person.role_id)?.name;
                     const isWalkIn = (person.source || '').toLowerCase().includes('walk');
-                    return <View key={person.id} style={registration.personRow}>
+                    const sessionsList = person.sessions ?? [];
+                    const state = getAttendanceState(person);
+                    const checkedInCount = sessionsList.filter(s => s.checked_in).length;
+                    const statusLabel = state === 'checked'
+                      ? (!activeSessionFilter && sessionsList.length > 1
+                        ? `✓ Checked in (${checkedInCount}/${sessionsList.length})`
+                        : '✓ Checked in')
+                      : state === 'partial'
+                        ? `◐ ${checkedInCount}/${sessionsList.length} checked in`
+                        : (isWalkIn ? '○ Walk-in' : '○ Pre-registered');
+                    const badgeStyle = state === 'checked'
+                      ? registration.statusBadgeChecked
+                      : state === 'partial'
+                        ? registration.statusBadgePartial
+                        : registration.statusBadgePending;
+                    const badgeColor = state === 'checked'
+                      ? palette.emerald.ink
+                      : state === 'partial'
+                        ? palette.blue.ink
+                        : palette.amber.ink;
+                    const rowAccent = state === 'checked'
+                      ? registration.personRowChecked
+                      : state === 'partial'
+                        ? registration.personRowPartial
+                        : undefined;
+                    const sourceTag = isWalkIn ? 'Walk-in' : 'Pre-reg';
+                    return <View key={person.id} style={[registration.personRow, rowAccent]}>
                       <View style={registration.personTop}>
                         <Text style={registration.personName} numberOfLines={1}>{person.full_name}</Text>
-                        <View style={[registration.sourcePill, isWalkIn ? registration.sourceWalkIn : registration.sourcePreReg]}>
-                          <Text style={[registration.sourcePillText, { color: isWalkIn ? palette.amber.ink : palette.emerald.ink }]}>{person.source}</Text>
+                        <View style={[registration.statusBadge, badgeStyle]}>
+                          <Text style={[registration.statusBadgeText, { color: badgeColor }]}>
+                            {statusLabel}
+                          </Text>
                         </View>
                       </View>
-                      {!!person.email && <Text style={registration.personMeta} numberOfLines={1}>{person.email}</Text>}
+                      {!!(person.student_number || person.email) && (
+                        <Text style={registration.personMeta} numberOfLines={1}>
+                          {[person.student_number, person.email].filter(Boolean).join(' · ')}
+                        </Text>
+                      )}
                       <Text style={registration.personMeta} numberOfLines={2}>
-                        {[categoryName, person.participant_category_other].filter(Boolean).join(' · ')}
+                        {[sourceTag, categoryName, person.participant_category_other].filter(Boolean).join(' · ')}
                       </Text>
+                      {sessionsList.length > 0 && (
+                        <View style={registration.sessionBadges}>
+                          {sessionsList.map(session => {
+                            const dayPrefix = shortDayLabel(session.starts_at);
+                            const label = dayPrefix ? `${dayPrefix} · ${session.title}` : session.title;
+                            return (
+                              <View key={session.id} style={[registration.sessionBadge, session.checked_in && registration.sessionBadgeChecked]}>
+                                <Text style={[registration.sessionBadgeText, session.checked_in && registration.sessionBadgeCheckedText]} numberOfLines={1}>
+                                  {session.checked_in ? '✓ ' : '○ '}{label}
+                                </Text>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
                     </View>;
                   })}
                   {!filteredPeople.length && <Text style={[registration.detail, { paddingVertical: 16 }]}>
-                    {participants.people.length ? 'No loaded participants match your search.' : participants.category ? 'No registrations in this category.' : 'No registrations yet.'}
+                    {participants.people.length ? 'No loaded participants match this filter.' : participants.query ? 'No participants match that search.' : participants.sessionId ? 'No registrations in this session.' : participants.category ? 'No registrations in this category.' : 'No registrations yet.'}
                   </Text>}
                   {participants.next && <Action title="Load more" disabled={busy}
-                    onPress={() => void loadParticipants(participants.next!, participants.category)} />}
+                    onPress={() => void loadParticipants(participants.next!, participants.category, participants.sessionId, participants.query)} />}
                 </ScrollView>
               </View>
             </KeyboardAvoidingView>
@@ -1560,6 +1848,6 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         );
       })()}
 
-      {!sessionEditor && datePickerModal}
+      {datePickerModal}
   </>;
 }

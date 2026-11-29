@@ -2,10 +2,12 @@ const express = require('express');
 const { createHash, timingSafeEqual } = require('node:crypto');
 const db = require('../config/supabase');
 const auth = require('../middleware/authMiddleware');
+const { createRateLimiter } = require('../middleware/rateLimitMiddleware');
 const renderStudentCheckin = require('../views/studentCheckin');
 const { workbookType, categories: summitParticipantCategories, studentPrograms, parseSummitWorkbook } = require('../models/summitWorkbook');
 
 const router = express.Router();
+const publicReadLimiter = createRateLimiter({ windowMs: 60_000, max: 120, message: 'Too many requests. Please try again in a minute.' });
 const eventFields = 'id,name,event_date,event_mode,lifecycle,timezone,registration_opens_at,pre_reg_deadline,pre_reg_manual,pre_reg_open,archived_at';
 const eventRegistrationFields = `${eventFields},student_pre_registration_only`;
 const roleFields = 'id,name,student_priority,registration_capacity,registration_url,required_fields';
@@ -77,14 +79,15 @@ function summitCategoryOptions(roles) {
   });
 }
 
-async function summitRegistrationConfig(eventId) {
+async function summitRegistrationConfig(event) {
   const [roleRows, choices, schedule] = await Promise.all([
-    result(db.from('event_roles').select(`${roleFields},registration_template`).eq('event_id', eventId).order('name')),
+    result(db.from('event_roles').select(`${roleFields},registration_template`).eq('event_id', event.id).order('name')),
     result(db.rpc('ccs_summit_session_choices')),
-    result(db.from('event_schedule').select('id,starts_at,ends_at,venue:event_venues(name)').eq('event_id', eventId)),
+    result(db.from('event_schedule').select('id,starts_at,ends_at,venue:event_venues(name)').eq('event_id', event.id)),
   ]);
-  const roles = roleRows.filter(role => role.registration_template && role.registration_url)
-    .map(({ registration_template, ...role }) => role);
+  const configuredRoles = roleRows.filter(role => role.registration_template && role.registration_url);
+  const roles = configuredRoles.map(({ registration_template, ...role }) => role);
+  const form = configuredRoles[0] ? registrationForm(event, configuredRoles[0]) : null;
   const sessions = new Map(schedule.map(session => [session.id, session]));
   const sessionChoices = choices.filter(choice => sessions.has(choice.session_id))
     .sort((a, b) => a.day_number - b.day_number || a.sort_order - b.sort_order)
@@ -92,7 +95,7 @@ async function summitRegistrationConfig(eventId) {
       const session = sessions.get(choice.session_id);
       return { id: session.id, label: choice.label, day: choice.day_number, startsAt: session.starts_at, endsAt: session.ends_at, venue: session.venue?.name };
     });
-  return { roles, participantCategories: summitCategoryOptions(roles), sessionChoices };
+  return { roles, participantCategories: summitCategoryOptions(roles), sessionChoices, form };
 }
 
 async function selectSessions(query) {
@@ -117,6 +120,80 @@ async function selectAdminSessions(id) {
   return response;
 }
 
+function deriveWalkinUrl(eventId, roles, sessions) {
+  const configured = formUrl(eventId, 'walk-in');
+  if (configured) return configured;
+  const candidate = sharedPreRegistrationUrl(roles, eventId)
+    || sessions.find(session => session.attendance_url)?.attendance_url
+    || roles.find(role => role.registration_url)?.registration_url;
+  if (!candidate || !URL.canParse(candidate)) return null;
+  const parsed = new URL(candidate);
+  if (parsed.protocol !== 'https:') return null;
+  const formsMatch = parsed.pathname.match(/^(.*\/forms)(?:\/|$)/);
+  const basePath = formsMatch ? formsMatch[1] : '/forms';
+  parsed.pathname = `${basePath.replace(/\/+$/, '')}/${eventId}`;
+  parsed.search = '';
+  parsed.hash = '';
+  parsed.searchParams.set('type', 'walk-in');
+  return parsed.toString();
+}
+
+async function walkinFormPayload(event) {
+  if (event.event_mode !== 'scheduled' || event.lifecycle === 'draft') fail(404, 'Event not found.');
+  if (event.lifecycle === 'archived') fail(410, 'This event is closed.');
+  if (!event.walkin_open) fail(410, 'Walk-in check-in is closed.');
+
+  const [roles, venues, sessions] = await Promise.all([
+    result(db.from('event_roles').select(roleFields).eq('event_id', event.id).order('name')),
+    result(db.from('event_venues').select(venueFields).eq('event_id', event.id).order('name')),
+    selectSessions(override => db.from('event_schedule')
+      .select(sessionFields + override + ',checkins:event_checkins(count)')
+      .eq('event_id', event.id).order('starts_at')),
+  ]);
+  const venueNames = new Map(venues.map(venue => [venue.id, venue.name]));
+  const now = Date.now();
+  const openSessions = sessions
+    .filter(session => session.attendance_open_override
+      ?? (now >= Date.parse(session.checkin_opens_at) && now < Date.parse(session.ends_at)))
+    .map(session => {
+      const checkedIn = session.checkins?.[0]?.count ?? 0;
+      const capacity = session.capacity ?? 0;
+      const remainingSeats = Math.max(0, capacity - checkedIn);
+      return {
+        id: session.id,
+        title: session.title,
+        venue: venueNames.get(session.venue_id) || null,
+        startsAt: session.starts_at,
+        endsAt: session.ends_at,
+        capacity,
+        checkedIn,
+        remainingSeats,
+        full: capacity > 0 && remainingSeats === 0,
+      };
+    });
+  return {
+    id: event.id,
+    type: 'walk-in',
+    eventId: event.id,
+    eventName: event.name,
+    timezone: event.timezone,
+    walkinOpen: true,
+    sessions: openSessions,
+    roles,
+    ...(event.id === summitId && { participantCategories: summitCategoryOptions(roles) }),
+  };
+}
+
+async function eventByIdWithWalkin(id) {
+  const response = await db.from('events').select(`${eventRegistrationFields},walkin_open`).eq('id', id).maybeSingle();
+  if (response.error?.code === '42703' && response.error.message.includes('walkin_open')) {
+    return { ...await eventById(id), walkin_open: false };
+  }
+  const event = await result(response);
+  if (!event) fail(404, 'Event not found.');
+  return event;
+}
+
 async function eventConfiguration(id, adminView = false) {
   const roleQuery = db.from('event_roles').select(adminView
     ? `${roleFields},registrations:event_participants(count)` : roleFields).eq('event_id', id);
@@ -132,9 +209,12 @@ async function eventConfiguration(id, adminView = false) {
   ]);
   if (!adminView) return { roles, venues, sessions };
   const preRegistrationUrl = sharedPreRegistrationUrl(roles, id);
+  const walkinUrl = deriveWalkinUrl(id, roles, sessions);
   return {
     venues,
     pre_registration_url: preRegistrationUrl,
+    walkin_url: walkinUrl,
+    walkin_qr_url: formQr(walkinUrl, { eventId: id }),
     roles: roles.map(role => ({
       ...role,
       qr_url: preRegistrationUrl ? null : formQr(role.registration_url, { eventId: id, roleId: role.id }),
@@ -219,11 +299,16 @@ router.param('id', (req, res, next, id) => {
   next();
 });
 
-router.get('/forms/:formId', async (req, res) => {
+router.get('/forms/:formId', publicReadLimiter, async (req, res) => {
   const { formId } = req.params;
   const { type } = req.query;
   res.set('Cache-Control', 'no-store');
   if (!uuidPattern.test(formId)) fail(404, 'Form not found.');
+  if (type === 'walk-in') {
+    const event = await eventByIdWithWalkin(formId);
+    res.json({ data: await walkinFormPayload(event) });
+    return;
+  }
   if (type === 'pre-registration') {
     let role = await result(db.from('event_roles').select('id,event_id,name,registration_url,registration_template,required_fields')
       .eq('id', formId).maybeSingle());
@@ -276,7 +361,12 @@ function preRegistrationOpen(event) {
     now < Date.parse(event.pre_reg_deadline);
 }
 
-router.get('/:id/config', async (req, res) => {
+router.get('/:id/config', publicReadLimiter, async (req, res) => {
+  if (req.query.form === 'walk-in') {
+    res.set('Cache-Control', 'no-store');
+    const event = await eventByIdWithWalkin(req.params.id);
+    return res.json({ data: await walkinFormPayload(event) });
+  }
   const event = await eventById(req.params.id);
   const preRegForm = req.query.form === 'pre-registration';
   res.set('Cache-Control', 'no-store');
@@ -290,20 +380,17 @@ router.get('/:id/config', async (req, res) => {
       const { registration_template, ...student } = role;
       const form = registration_template && student.registration_url
         ? registrationForm(event, role) : null;
-      return res.json({ data: { event: publicEvent, roles: [student], form } });
+      return res.json({ data: { event: publicEvent, roles: [student], ...(form && { form }) } });
     }
     if (open && event.id === summitId) {
-      const summitConfig = await summitRegistrationConfig(event.id);
-      const roleWithForm = await result(db.from('event_roles').select('id,event_id,name,registration_url,registration_template,required_fields')
-        .eq('event_id', event.id).not('registration_template', 'is', null).not('registration_url', 'is', null).order('name').limit(1));
-      const form = roleWithForm?.[0] ? registrationForm(event, roleWithForm[0]) : null;
-      return res.json({ data: { event: publicEvent, ...summitConfig, form } });
+      const summitConfig = await summitRegistrationConfig(event);
+      return res.json({ data: { event: publicEvent, ...summitConfig } });
     }
     const roleRows = open ? await result(db.from('event_roles').select(`${roleFields},registration_template`).eq('event_id', event.id).order('name')) : [];
     const roles = roleRows.map(({ registration_template, ...role }) => role);
     const firstWithTemplate = roleRows.find(r => r.registration_template && r.registration_url);
     const form = firstWithTemplate ? registrationForm(event, firstWithTemplate) : null;
-    return res.json({ data: { event: publicEvent, roles, form } });
+    return res.json({ data: { event: publicEvent, roles, ...(form && { form }) } });
   }
   res.json({ data: { event: publicEvent, ...await eventConfiguration(event.id) } });
 });
@@ -311,7 +398,7 @@ router.get('/:id/config', async (req, res) => {
 router.post('/:id/submissions/:action', async (req, res) => {
   confirmFormsIntegration(req);
   const { action, id } = req.params;
-  if (!['pre-registration', 'attendance', 'feedback'].includes(action)) fail(404, 'Unknown submission type.');
+  if (!['pre-registration', 'attendance', 'feedback', 'walk-in'].includes(action)) fail(404, 'Unknown submission type.');
   const summitAttendance = action === 'attendance' && id.toLowerCase() === summitId;
   const { session_id: sessionId, email, student_number: studentNumber, role_id: roleId, full_name: fullName, metadata, answers } = req.body || {};
   const studentCheckin = action === 'attendance' && studentNumber !== undefined;
@@ -320,6 +407,66 @@ router.post('/:id/submissions/:action', async (req, res) => {
   }
   if (action !== 'pre-registration' && !uuidPattern.test(sessionId)) fail(400, 'Choose a valid session.');
   if (!studentCheckin && typeof email !== 'string') fail(400, 'Provide the verified email.');
+  if (action === 'walk-in') {
+    if (typeof fullName !== 'string' || !fullName.trim() || fullName.trim().length > 200) {
+      fail(400, 'Enter your full name.');
+    }
+    let resolvedRoleId = roleId;
+    let cleanedMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? { ...metadata } : {};
+    if (id.toLowerCase() === summitId) {
+      const category = typeof cleanedMetadata.participant_category === 'string' ? cleanedMetadata.participant_category.trim() : '';
+      if (!summitParticipantCategories.includes(category)) fail(400, 'Choose a participant category.');
+      const description = typeof cleanedMetadata.participant_category_other === 'string' ? cleanedMetadata.participant_category_other.trim() : '';
+      if (category === 'Other' && (!description || description.length > 200)) fail(400, 'Describe your participant category.');
+      const program = studentPrograms.find(name => `${name} Student` === category);
+      cleanedMetadata.participant_category = category;
+      if (program) {
+        if (!validStudentNumber(cleanedMetadata.student_number)) fail(400, 'Enter a valid student number.');
+        cleanedMetadata.student_program = program;
+      } else {
+        delete cleanedMetadata.student_number;
+        delete cleanedMetadata.student_program;
+      }
+      if (category === 'Other') cleanedMetadata.participant_category_other = description;
+      else delete cleanedMetadata.participant_category_other;
+      if (!resolvedRoleId) {
+        const roles = await result(db.from('event_roles').select(roleFields).eq('event_id', id));
+        const matched = summitCategoryOptions(roles).find(option => option.value === category);
+        if (matched) resolvedRoleId = matched.roleId;
+      }
+    } else if (cleanedMetadata.student_number !== undefined && !validStudentNumber(cleanedMetadata.student_number)) {
+      fail(400, 'Enter a valid student number.');
+    }
+    if (!uuidPattern.test(resolvedRoleId || '')) fail(400, 'Choose a participant category for this event.');
+    const response = await db.rpc('submit_scheduled_walkin', {
+      p_event: id,
+      p_session: sessionId,
+      p_data: {
+        email,
+        full_name: fullName.trim(),
+        role_id: resolvedRoleId,
+        metadata: cleanedMetadata,
+        ...(answers !== undefined && { answers }),
+      },
+    });
+    if (response.error?.code === 'PGRST202') fail(503, 'Walk-in check-in requires the latest server update.');
+    const data = await result(response);
+    const [event, session] = await Promise.all([
+      eventById(id),
+      result(db.from('event_schedule').select('id,title,starts_at,venue:event_venues(name)').eq('event_id', id).eq('id', sessionId).maybeSingle()),
+    ]);
+    res.set('Cache-Control', 'no-store');
+    return res.status(data.created ? 201 : 200).json({
+      data: {
+        ...data,
+        event_name: event.name,
+        timezone: event.timezone,
+        session_title: session?.title,
+        session_starts_at: session?.starts_at,
+        venue_name: session?.venue?.name,
+      },
+    });
+  }
   const registrationEvent = action === 'pre-registration' ? await eventById(id) : null;
   if (registrationEvent?.id === summitId && !registrationEvent.student_pre_registration_only) {
     if (!preRegistrationOpen(registrationEvent)) fail(410, 'Pre-registration is closed.');
@@ -481,7 +628,10 @@ router.post('/', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   const id = req.params.id;
-  const response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity`).eq('id', id).maybeSingle();
+  let response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open`).eq('id', id).maybeSingle();
+  if (response.error?.code === '42703' && response.error.message.includes('walkin_open')) {
+    response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity`).eq('id', id).maybeSingle();
+  }
   const event = response.error?.code === '42703' && response.error.message.includes('shared_venue_capacity')
     ? await eventById(id) : await result(response);
   if (!event) fail(404, 'Event not found.');
@@ -575,7 +725,7 @@ router.get('/:id/dashboard', async (req, res) => {
   if (event.event_mode !== 'scheduled') fail(409, 'Use the historical analytics for this event.');
   const id = event.id;
   const forEvent = table => db.from(table).select('id', { count: 'exact', head: true }).eq('event_id', id);
-  const [roleRows, sessions, preRegistered, participants, attendance, feedback, recent] = await Promise.all([
+  const [roleRows, sessions, preRegistered, participants, attendance, feedback, recent, checkinPeople] = await Promise.all([
     result(db.from('event_roles').select('id,name,participants:event_participants(count)').eq('event_id', id).order('name')),
     result(db.from('event_schedule').select('id,title,starts_at,capacity,venue:event_venues(name),checkins:event_checkins(count),reservations:event_session_registrations(count)')
       .eq('event_id', id).order('starts_at')).catch(async err => {
@@ -591,6 +741,7 @@ router.get('/:id/dashboard', async (req, res) => {
     countRows(forEvent('event_session_feedback')),
     result(db.from('event_checkins').select('id,checked_in_at,participant:event_participants(full_name,role_id)')
       .eq('event_id', id).order('checked_in_at', { ascending: false }).limit(10)),
+    readEventRows('event_checkins', 'id,participant_id', id).catch(() => []),
   ]);
   const roles = roleRows.map(role => ({ id: role.id, name: role.name, count: role.participants?.[0]?.count ?? 0 }));
   const sessionCounts = sessions.map(session => ({
@@ -599,9 +750,12 @@ router.get('/:id/dashboard', async (req, res) => {
     count: session.checkins?.[0]?.count ?? 0,
     reserved: session.reservations?.[0]?.count ?? 0,
   }));
+  const reservedSeats = sessionCounts.reduce((total, session) => total + session.reserved, 0);
+  const distinctIds = new Set(checkinPeople.map(row => row.participant_id).filter(Boolean));
+  const uniqueAttendees = distinctIds.size > 0 ? distinctIds.size : attendance;
   const roleNames = new Map(roles.map(role => [role.id, role.name]));
   res.json({ data: {
-    preRegistered, participants, attendance, feedback, roles, sessions: sessionCounts,
+    preRegistered, participants, attendance, uniqueAttendees, reservedSeats, feedback, roles, sessions: sessionCounts,
     recent: recent.map(row => ({
       id: row.id, checkedInAt: row.checked_in_at,
       name: row.participant?.full_name || 'Participant', role: roleNames.get(row.participant?.role_id) || 'Participant',
@@ -611,8 +765,18 @@ router.get('/:id/dashboard', async (req, res) => {
 
 router.post('/:id/actions/:action', async (req, res) => {
   const { id, action } = req.params;
-  if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'pre-reg-status', 'attendance-status', 'enable-registration-categories'].includes(action)) fail(404, 'Unknown event action.');
+  if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'pre-reg-status', 'attendance-status', 'walkin-status', 'enable-registration-categories'].includes(action)) fail(404, 'Unknown event action.');
   const data = { ...req.body };
+  if (action === 'walkin-status') {
+    if (typeof data.open !== 'boolean') {
+      fail(400, 'Set walk-in check-in to open or closed.');
+    }
+    const response = await db.rpc('set_scheduled_walkin_open', {
+      p_event: id, p_open: data.open,
+    });
+    if (response.error?.code === 'PGRST202') fail(503, 'Walk-in check-in toggle requires the latest server update.');
+    return res.json({ data: await result(response) });
+  }
   if (action === 'enable-registration-categories') {
     if (id.toLowerCase() !== summitId) fail(404, 'This setting is unavailable for the event.');
     const event = await eventById(id);
@@ -736,18 +900,38 @@ router.get('/:id/participants', async (req, res) => {
   if (category !== undefined && (!summit || !summitParticipantCategories.includes(category))) {
     fail(400, 'Choose a participant category for this event.');
   }
+  const sessionFilter = typeof req.query.sessionId === 'string' && req.query.sessionId.trim()
+    ? req.query.sessionId.trim() : undefined;
+  if (sessionFilter && !uuidPattern.test(sessionFilter)) {
+    fail(400, 'Choose a valid session.');
+  }
+
   let query = db.from('event_participants').select(
-    'id,full_name,email,source,role_id,created_at' + (summit ? `,${participantCategoryFields}` : ''),
+    'id,full_name,email,source,role_id,created_at,student_number:metadata->>student_number'
+      + (summit ? `,${participantCategoryFields}` : '')
+      + (sessionFilter ? ',session_registration:event_session_registrations!inner(session_id)' : ''),
   )
     .eq('event_id', event.id)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
     .limit(51);
+  if (sessionFilter) query = query.eq('session_registration.session_id', sessionFilter);
   if (category !== undefined) query = query.eq(participantCategoryPath, category);
   const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
   if (search) {
     const safe = search.replace(/[%_,()]/g, ' ').trim();
-    if (safe) query = query.or(`full_name.ilike.%${safe}%,email.ilike.%${safe}%`);
+    if (safe) {
+      const normalizedNumber = safe.replace(/\s+/g, '').replace(/[‐‑‒–—−]/g, '-');
+      const clauses = [
+        `full_name.ilike.%${safe}%`,
+        `email.ilike.%${safe}%`,
+        `metadata->>student_number.ilike.%${safe}%`,
+      ];
+      if (normalizedNumber && normalizedNumber !== safe) {
+        clauses.push(`metadata->>student_number.ilike.%${normalizedNumber}%`);
+      }
+      query = query.or(clauses.join(','));
+    }
   }
   if (req.query.after) {
     if (!uuidPattern.test(req.query.after)) fail(400, 'Invalid participant cursor.');
@@ -759,17 +943,67 @@ router.get('/:id/participants', async (req, res) => {
       query = query.lt('id', req.query.after);
     }
   }
-  const categoryCounts = summit && category === undefined && !req.query.after
+  const categoryCounts = summit && category === undefined && !sessionFilter && !req.query.after
     ? Promise.all(summitParticipantCategories.map(async label => {
       const count = await countRows(db.from('event_participants').select('id', { count: 'exact', head: true })
         .eq('event_id', event.id).eq(participantCategoryPath, label));
       return [label, count];
     })).then(Object.fromEntries)
     : undefined;
-  const [people, counts] = await Promise.all([result(query), categoryCounts]);
+  const peopleQuery = result(query).catch(err => {
+    if (sessionFilter && (err?.code === 'PGRST200' || err?.code === '42P01')) return [];
+    throw err;
+  });
+  const [rawPeople, counts] = await Promise.all([peopleQuery, categoryCounts]);
+  const pagePeople = rawPeople.slice(0, 50).map(({ session_registration, ...person }) => person);
+
+  let enrichedPeople = pagePeople;
+  if (pagePeople.length > 0) {
+    const ids = pagePeople.map(person => person.id);
+    const [registrations, checkins, schedule] = await Promise.all([
+      result(db.from('event_session_registrations').select('participant_id,session_id')
+        .eq('event_id', event.id).in('participant_id', ids)).catch(() => []),
+      result(db.from('event_checkins').select('participant_id,session_id')
+        .eq('event_id', event.id).in('participant_id', ids)).catch(() => []),
+      result(db.from('event_schedule').select('id,title,starts_at')
+        .eq('event_id', event.id).order('starts_at')).catch(() => []),
+    ]);
+    const sessionById = new Map(schedule.map(s => [s.id, s]));
+    const checkedInSet = new Set(checkins.map(c => `${c.participant_id}:${c.session_id}`));
+    const sessionsByParticipant = new Map();
+    const seenByParticipant = new Map();
+    const attachSession = (participantId, sessionId, rostered) => {
+      const session = sessionById.get(sessionId);
+      if (!session) return;
+      let seen = seenByParticipant.get(participantId);
+      if (!seen) {
+        seen = new Set();
+        seenByParticipant.set(participantId, seen);
+      }
+      if (seen.has(sessionId)) return;
+      seen.add(sessionId);
+      const list = sessionsByParticipant.get(participantId) || [];
+      list.push({
+        id: session.id,
+        title: session.title,
+        starts_at: session.starts_at,
+        rostered,
+        checked_in: checkedInSet.has(`${participantId}:${session.id}`),
+      });
+      sessionsByParticipant.set(participantId, list);
+    };
+    for (const reg of registrations) attachSession(reg.participant_id, reg.session_id, true);
+    for (const checkin of checkins) attachSession(checkin.participant_id, checkin.session_id, false);
+    enrichedPeople = pagePeople.map(person => ({
+      ...person,
+      sessions: (sessionsByParticipant.get(person.id) || [])
+        .sort((a, b) => String(a.starts_at || '').localeCompare(String(b.starts_at || ''))),
+    }));
+  }
+
   res.json({ data: {
-    people: people.slice(0, 50),
-    next: people.length > 50 ? people[49].id : null,
+    people: enrichedPeople,
+    next: rawPeople.length > 50 ? rawPeople[49].id : null,
     ...(summit && { categories: summitParticipantCategories }),
     ...(counts && { categoryCounts: counts }),
   } });
