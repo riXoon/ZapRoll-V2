@@ -39,7 +39,7 @@ import { workspaceRequest } from '../lib/eventWorkspace';
 import { eventLayout } from '../components/eventLayout';
 import { eventPalette as palette } from '../components/eventPalette';
 
-type QuestionType = 'rating' | 'text' | 'choice' | 'likert' | 'privacy' | 'signature' | 'header';
+type QuestionType = 'rating' | 'text' | 'choice' | 'checkbox' | 'likert' | 'privacy' | 'signature' | 'header';
 
 interface QuestionCondition {
   questionId: string;
@@ -73,7 +73,38 @@ const LIKERT_SCALES = {
   satisfaction: ['Very Dissatisfied', 'Dissatisfied', 'Neutral', 'Satisfied', 'Very Satisfied']
 };
 
-function initialPages(formTitle: string): Page[] {
+function initialPages(formTitle: string, walkin = false, eventName?: string): Page[] {
+  if (walkin) {
+    return [{
+      id: 'page_1',
+      title: 'Walk-in Check-in',
+      description: 'Collect walk-in attendee details and check them into an open session.',
+      questions: [
+        { id: 'q_walkin_header', type: 'header', label: eventName ? `${eventName} Walk-in Check-in` : formTitle, statements: [], required: false },
+        { id: 'q_walkin_privacy', type: 'privacy', label: 'Data Privacy Notice', statements: [], required: true },
+        { id: 'q_walkin_name', type: 'text', subtype: 'short', label: 'Full Name', statements: [], required: true },
+        { id: 'q_walkin_email', type: 'text', subtype: 'email', label: 'Email Address', statements: [], required: true },
+        {
+          id: 'q_walkin_category',
+          type: 'choice',
+          label: 'Participant Category',
+          statements: [],
+          options: [
+            'Information Technology Student',
+            'Information Systems Student',
+            'Computer Science Student',
+            'CCS Faculty Member',
+            'Alumni',
+            'Other',
+          ],
+          hasOther: true,
+          required: true,
+        },
+        { id: 'q_walkin_student_number', type: 'text', subtype: 'short', label: 'Student Number (for Students)', statements: [], required: false },
+        { id: 'q_walkin_section', type: 'text', subtype: 'short', label: 'Year and Section (optional)', statements: [], required: false },
+      ],
+    }];
+  }
   return [{
     id: 'page_1',
     title: 'Intro & Privacy',
@@ -92,15 +123,17 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
   const [roleId, setRoleId] = useState(registrationRoles[0]?.id ?? route.params?.roleId);
   const registration = formType === 'pre-registration' || Boolean(roleId);
   const attendance = formType === 'attendance';
+  const walkin = formType === 'walk-in';
   const unifiedAttendance = attendance && !sessionId;
-  const formTitle = registration ? 'Pre-Registration Form' : attendance ? 'Attendance Form' : 'Evaluation Form';
-  const targetName = registration || unifiedAttendance ? eventName : sessionTitle;
+  const formTitle = registration ? 'Pre-Registration Form' : walkin ? 'Walk-in Check-in Form' : attendance ? 'Attendance Form' : 'Evaluation Form';
+  const targetName = registration || unifiedAttendance || walkin ? eventName : sessionTitle;
   const workspacePath = roleId ? `/${eventId}/roles/${roleId}/pre-registration-template`
-    : unifiedAttendance ? `/${eventId}/attendance-template`
-      : sessionId ? `/${eventId}/sessions/${sessionId}/${attendance ? 'attendance' : 'evaluation'}-template` : null;
+    : walkin ? `/${eventId}/walkin-template`
+      : unifiedAttendance ? `/${eventId}/attendance-template`
+        : sessionId ? `/${eventId}/sessions/${sessionId}/${attendance ? 'attendance' : 'evaluation'}-template` : null;
   const insets = useSafeAreaInsets();
   const roleDrafts = React.useRef(new Map<string, Page[]>());
-  const [pages, setPages] = useState(() => initialPages(formTitle));
+  const [pages, setPages] = useState(() => initialPages(formTitle, walkin, eventName));
   
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
@@ -154,7 +187,7 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
       setLoadError('');
       if (path) {
         const template = await workspaceRequest<{ questions: Page[] } | null>(path);
-        setPages(template?.questions.length ? template.questions : initialPages(formTitle));
+        setPages(template?.questions.length ? template.questions : initialPages(formTitle, walkin, eventName));
         setActivePageIndex(0);
         return;
       }
@@ -243,7 +276,7 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
       type,
       label: '',
       statements: type === 'likert' ? ['New Statement'] : [],
-      options: type === 'choice' || type === 'privacy' ? ['Option 1'] : (type === 'likert' ? LIKERT_SCALES.agreement : undefined),
+      options: type === 'choice' || type === 'checkbox' || type === 'privacy' ? ['Option 1'] : (type === 'likert' ? LIKERT_SCALES.agreement : undefined),
       subtype: type === 'text' ? 'short' : undefined,
       likertScaleType: type === 'likert' ? 'agreement' : undefined,
       required: type !== 'header'
@@ -331,8 +364,8 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
         } else if (saved.url) {
           const url = saved.url;
           showAlert('Form saved', url, 'confirm', () => navigation.navigate('QRGenerator', {
-            url, title: registration ? 'Pre-registration' : targetName || formTitle, eventName, eventMode: 'scheduled',
-            type: registration ? 'pre-reg' : attendance ? 'session-attendance' : 'session-eval',
+            url, title: registration ? 'Pre-registration' : walkin ? `${eventName} Walk-in Check-in` : targetName || formTitle, eventName, eventMode: 'scheduled',
+            type: registration ? 'pre-reg' : walkin ? 'walkin' : attendance ? 'session-attendance' : 'session-eval',
             isPreReg: registration,
           }), 'Show QR');
         } else {
@@ -543,12 +576,20 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
                   {item.type === 'rating' && <Star color="#f59e0b" size={14} />}
                   {item.type === 'text' && <Edit3 color="#3b82f6" size={14} />}
                   {item.type === 'choice' && <Activity color="#10b981" size={14} />}
+                  {item.type === 'checkbox' && <ClipboardCheck color="#10b981" size={14} />}
                   {item.type === 'likert' && <Activity color="#8b5cf6" size={14} />}
                   {item.type === 'privacy' && <Briefcase color="#ef4444" size={14} />}
                   {item.type === 'signature' && <Edit3 color="#06b6d4" size={14} />}
                   {item.type === 'header' && <Edit3 color="#94a3b8" size={14} />}
                   <Text style={styles.typeText}>{item.type.toUpperCase()}</Text>
                 </View>
+                {item.type !== 'header' && (
+                  <View style={[styles.requiredBadge, item.required ? styles.requiredBadgeOn : styles.requiredBadgeOff]}>
+                    <Text style={[styles.requiredBadgeText, item.required ? styles.requiredBadgeTextOn : styles.requiredBadgeTextOff]}>
+                      {item.required ? 'REQUIRED' : 'OPTIONAL'}
+                    </Text>
+                  </View>
+                )}
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <View style={{ flexDirection: 'row', gap: 4 }}>
@@ -694,7 +735,7 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
               </View>
             )}
 
-            {(item.type === 'choice' || item.type === 'privacy') && (
+            {(item.type === 'choice' || item.type === 'checkbox' || item.type === 'privacy') && (
               <View style={styles.optionsContainer}>
                 <Text style={styles.optionsLabel}>Options:</Text>
                 {(item.options || []).map((opt, i) => (
@@ -740,6 +781,22 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
               <View style={styles.signaturePlaceholder}>
                 <Edit3 color="#1e293b" size={40} />
                 <Text style={styles.signatureText}>Signature Pad will be rendered here</Text>
+              </View>
+            )}
+
+            {item.type !== 'header' && (
+              <View style={styles.otherOptionToggle}>
+                <Text style={styles.otherOptionLabel}>Required field</Text>
+                <TouchableOpacity
+                  accessibilityRole="switch"
+                  accessibilityLabel={`Required field${item.label ? `: ${item.label}` : ''}`}
+                  accessibilityState={{ checked: Boolean(item.required) }}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  onPress={() => updateQuestion(item.id, { required: !item.required })}
+                  style={[styles.toggleBtn, item.required && styles.toggleBtnActive]}
+                >
+                  <View style={[styles.toggleDot, item.required && styles.toggleDotActive]} />
+                </TouchableOpacity>
               </View>
             )}
 
@@ -846,6 +903,10 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
           <TouchableOpacity onPress={() => addQuestion('choice')} style={styles.actionBtn}>
             <Activity color="#10b981" size={20} />
             <Text style={styles.actionBtnText}>Choice</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => addQuestion('checkbox')} style={styles.actionBtn}>
+            <ClipboardCheck color="#10b981" size={20} />
+            <Text style={styles.actionBtnText}>Checkbox</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={() => addQuestion('signature')} style={styles.actionBtn}>
             <Edit3 color="#06b6d4" size={20} />
@@ -985,6 +1046,31 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: 'bold',
     letterSpacing: 1,
+  },
+  requiredBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  requiredBadgeOn: {
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+  },
+  requiredBadgeOff: {
+    backgroundColor: '#020617',
+    borderColor: '#1e293b',
+  },
+  requiredBadgeText: {
+    fontSize: 10,
+    fontWeight: 'bold',
+    letterSpacing: 0.8,
+  },
+  requiredBadgeTextOn: {
+    color: '#34d399',
+  },
+  requiredBadgeTextOff: {
+    color: '#64748b',
   },
   questionInput: {
     color: 'white',

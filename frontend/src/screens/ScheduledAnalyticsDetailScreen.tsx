@@ -63,6 +63,7 @@ export default function ScheduledAnalyticsDetailScreen({ navigation, route }: an
 
   const [section, setSection] = useState<AnalyticsSection>(initialSection);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [exportSessionId, setExportSessionId] = useState<string | null>(null);
   const [selectedVenue, setSelectedVenue] = useState<string | null>(initialVenue);
   const [statusFilter, setStatusFilter] = useState<'all' | 'busy' | 'full' | 'low'>(initialStatus);
   const [sessionSort, setSessionSort] = useState<'time' | 'fill' | 'count' | 'seats'>('time');
@@ -122,26 +123,24 @@ export default function ScheduledAnalyticsDetailScreen({ navigation, route }: an
   const walkInPct = dashboard && dashboard.participants > 0 ? Math.max(0, 100 - preRegPct) : 0;
   const timeFmt = new Intl.DateTimeFormat(undefined, { timeZone: event.timezone, hour: 'numeric', minute: '2-digit' });
 
-  const exportCsv = async (kind: 'participants' | 'attendance' | 'feedback') => {
+  const exportCsv = (kind: 'participants' | 'attendance' | 'feedback') => {
     if (exportingKind) return;
-    setExportingKind(kind);
-    try {
-      const csv = await workspaceRequest<string>(`/${event.id}/report/${kind}`);
-      const [FileSystem, Sharing] = await Promise.all([
-        import('expo-file-system/legacy'),
-        import('expo-sharing'),
-      ]);
-      if (!FileSystem.cacheDirectory || !(await Sharing.isAvailableAsync())) {
-        throw new Error('File sharing is unavailable on this device.');
+    const run = async (format: 'xlsx' | 'pdf') => {
+      setExportingKind(kind);
+      try {
+        const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
+        await exportWorkspaceReport(event.id, kind, format, exportSessionId || undefined);
+      } catch (cause) {
+        Alert.alert('Export failed', cause instanceof Error ? cause.message : 'Could not export report.');
+      } finally {
+        setExportingKind(null);
       }
-      const uri = `${FileSystem.cacheDirectory}zaproll-${kind}-${event.id}.csv`;
-      await FileSystem.writeAsStringAsync(uri, csv);
-      await Sharing.shareAsync(uri, { mimeType: 'text/csv' });
-    } catch (cause) {
-      Alert.alert('Export failed', cause instanceof Error ? cause.message : 'Could not export report.');
-    } finally {
-      setExportingKind(null);
-    }
+    };
+    Alert.alert('Export Format', 'Choose a file format to export.', [
+      { text: 'Excel (.xlsx)', onPress: () => void run('xlsx') },
+      { text: 'PDF (.pdf)', onPress: () => void run('pdf') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   return (
@@ -412,12 +411,28 @@ export default function ScheduledAnalyticsDetailScreen({ navigation, route }: an
         {dashboard && section === 'exports' && (
           <View style={styles.stack}>
             <View style={[eventLayout.panel, styles.card]}>
-              <Text style={styles.cardTitle}>Download CSV reports</Text>
+              <Text style={styles.cardTitle}>Export reports (Excel / PDF)</Text>
+              {dashboard.sessions.length > 0 && (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }} contentContainerStyle={{ gap: 6 }}>
+                  {[{ id: null, title: 'All sessions' }, ...dashboard.sessions.map(s => ({ id: s.id, title: s.title }))].map(opt => {
+                    const active = exportSessionId === opt.id;
+                    return (
+                      <TouchableOpacity key={opt.id ?? 'all'} accessibilityRole="button"
+                        onPress={() => setExportSessionId(opt.id)}
+                        style={[styles.chip, active && styles.chipActive]}>
+                        <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
+                          {opt.title}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
               <View style={styles.exportGrid}>
                 {([
-                  { kind: 'participants', label: 'Participants CSV', icon: Users, color: palette.blue.ink },
-                  { kind: 'attendance', label: 'Attendance CSV', icon: ClipboardCheck, color: palette.amber.ink },
-                  { kind: 'feedback', label: 'Feedback CSV', icon: Star, color: palette.violet.ink },
+                  { kind: 'participants', label: 'Participants', icon: Users, color: palette.blue.ink },
+                  { kind: 'attendance', label: 'Attendance', icon: ClipboardCheck, color: palette.amber.ink },
+                  { kind: 'feedback', label: 'Feedback', icon: Star, color: palette.violet.ink },
                 ] as const).map(({ kind, label, icon: Icon, color }) => (
                   <TouchableOpacity key={kind} accessibilityRole="button" disabled={!!exportingKind}
                     onPress={() => void exportCsv(kind)}

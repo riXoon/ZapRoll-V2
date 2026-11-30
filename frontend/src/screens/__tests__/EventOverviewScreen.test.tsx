@@ -17,7 +17,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('../../lib/eventWorkspace', () => ({ workspaceRequest: jest.fn() }));
 jest.mock('../../lib/supabase', () => ({ supabase: { auth: { signOut: jest.fn() } } }));
 jest.mock('lucide-react-native', () => Object.fromEntries(
-  ['ArrowRight', 'BarChart3', 'CalendarDays', 'ChevronRight', 'ClipboardCheck', 'LogOut', 'Star', 'UserPlus', 'Users']
+  ['ArrowRight', 'BarChart3', 'CalendarDays', 'ChevronRight', 'ClipboardCheck', 'Download', 'LogOut', 'SlidersHorizontal', 'Star', 'UserPlus', 'Users', 'X']
     .map(name => [name, () => null]),
 ));
 
@@ -74,16 +74,20 @@ test('attendance filters change the session list across Analytics views', async 
 
   fireEvent.press(screen.getByRole('tab', { name: 'Sessions' }));
   expect(screen.getByText('Lab workshop')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Filter sessions' }));
   fireEvent.press(screen.getByRole('tab', { name: 'Auditorium' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Done' }));
   expect(screen.queryByText('Lab workshop')).toBeNull();
   expect(screen.getByText('Opening session')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Filter sessions' }));
   fireEvent.press(screen.getByRole('tab', { name: 'All venues' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Done' }));
   expect(screen.getByText('Lab workshop')).toBeTruthy();
 
   fireEvent.press(screen.getByRole('tab', { name: 'Reports' }));
-  expect(screen.getByRole('button', { name: 'Attendance exports' })).toHaveStyle({
-    flexDirection: 'row', alignItems: 'center',
-  });
+  expect(screen.getByRole('button', { name: 'Attendance' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Participants' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Feedback' })).toBeTruthy();
 });
 
 test('a failed dashboard load shows an inline retry and recovers', async () => {
@@ -138,10 +142,13 @@ test('Analytics hub opens dedicated sub-screens and filters/sorts sessions clean
   expect(screen.getByText('Keynote hall')).toBeTruthy();
   expect(screen.queryByText('Early briefing')).toBeNull();
 
-  fireEvent.press(screen.getByRole('button', { name: 'Reset filters' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Filter sessions' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Reset all filters' }));
   expect(screen.getByText('Early briefing')).toBeTruthy();
 
+  fireEvent.press(screen.getByRole('button', { name: 'Filter sessions' }));
   fireEvent.press(screen.getByRole('button', { name: 'Most crowded' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Done' }));
   expect(screen.getAllByText(/Keynote hall|Early briefing/).map(node => node.props.children))
     .toEqual(['Keynote hall', 'Early briefing']);
 });

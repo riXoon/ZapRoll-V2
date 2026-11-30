@@ -10,7 +10,7 @@ jest.mock('../../config/api', () => ({ API_URL: '' }));
 jest.mock('../../components/FeedbackModal', () => ({ FeedbackModal: () => null }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 jest.mock('lucide-react-native', () => Object.fromEntries(
-  ['Activity', 'ArrowLeft', 'Briefcase', 'ClipboardCheck', 'Edit3', 'Plus', 'Star', 'Trash2', 'X']
+  ['Activity', 'ArrowLeft', 'Briefcase', 'ChevronDown', 'ChevronUp', 'ClipboardCheck', 'Edit3', 'GripVertical', 'Plus', 'Star', 'Trash2', 'X']
     .map(name => [name, () => null]),
 ));
 
@@ -55,5 +55,48 @@ test('unified attendance editor loads and saves one template for all sessions wi
   fireEvent.press(screen.getByRole('button', { name: 'Save form' }));
   await waitFor(() => expect(workspaceRequest).toHaveBeenLastCalledWith(path, {
     title: 'Check in — {{session_title}}', questions: [page],
+  }));
+});
+
+test('toggles whether non-header fields are required and saves the updated state', async () => {
+  const path = '/summit/roles/student/pre-registration-template';
+  const page = {
+    id: 'days',
+    title: 'Event Days',
+    description: '',
+    questions: [
+      { id: 'h_1', type: 'header', label: 'Sessions', statements: [], required: false },
+      { id: 'day_1', type: 'choice', label: 'Day 1 Session', statements: [], options: ['Keynote'], required: true },
+      { id: 'day_2', type: 'choice', label: 'Day 2 Session', statements: [], options: ['Workshop'], required: true },
+    ],
+  };
+  jest.mocked(workspaceRequest).mockImplementation(async <T,>(_p?: string, body?: object) => {
+    if (body) return { url: null } as T;
+    return { questions: [page] } as T;
+  });
+  render(<EvaluationFormScreen navigation={{}} route={{ params: {
+    eventId: 'summit', eventName: 'CCS Summit', formType: 'pre-registration',
+    registrationRoles: [{ id: 'student', name: 'Student' }],
+  } }} />);
+
+  const day2Switch = await screen.findByRole('switch', { name: 'Required field: Day 2 Session' });
+  expect(day2Switch.props.accessibilityState.checked).toBe(true);
+  expect(screen.queryByRole('switch', { name: 'Required field: Sessions' })).toBeNull();
+
+  fireEvent.press(day2Switch);
+  expect(screen.getByRole('switch', { name: 'Required field: Day 2 Session' }).props.accessibilityState.checked).toBe(false);
+  expect(screen.getByText('OPTIONAL')).toBeTruthy();
+
+  fireEvent.press(screen.getByRole('button', { name: 'Save form' }));
+  await waitFor(() => expect(workspaceRequest).toHaveBeenLastCalledWith(path, {
+    title: 'Event Days',
+    questions: [{
+      ...page,
+      questions: [
+        page.questions[0],
+        page.questions[1],
+        { ...page.questions[2], required: false },
+      ],
+    }],
   }));
 });

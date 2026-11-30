@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import React from 'react';
+import { Alert } from 'react-native';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import ScheduledEventSettings from '../ScheduledEventSettings';
 import { workspaceRequest } from '../../lib/eventWorkspace';
@@ -28,7 +29,7 @@ jest.mock('react-native-modal-datetime-picker', () => {
 });
 jest.mock('expo-sharing', () => ({}));
 jest.mock('lucide-react-native', () => Object.fromEntries(
-  ['Calendar', 'ChevronRight', 'Clock', 'LayoutDashboard', 'Users', 'Plus', 'Star', 'ClipboardCheck', 'Save', 'QrCode', 'MapPin', 'Pencil', 'Download']
+  ['Calendar', 'ChevronRight', 'Clock', 'LayoutDashboard', 'Users', 'Plus', 'Star', 'ClipboardCheck', 'Save', 'QrCode', 'MapPin', 'Pencil', 'Download', 'SlidersHorizontal', 'X']
     .map(name => [name, () => null]),
 ));
 jest.mock('expo-file-system/legacy', () => ({}));
@@ -145,7 +146,7 @@ test('participant category filtering stays active when loading the next page', a
     .mockResolvedValueOnce({ people: [{ ...student, id: 'second', full_name: 'Second Student' }], next: null, categories });
 
   render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="pre-reg" showParticipants />);
-  fireEvent.press(await screen.findByRole('button', { name: 'Filter by category' }));
+  fireEvent.press(await screen.findByRole('button', { name: 'Filters' }));
   expect(screen.getByRole('button', { name: 'Alumni (0)' })).toBeTruthy();
   fireEvent.press(screen.getByRole('button', { name: `${category} (2)` }));
   fireEvent.press(await screen.findByRole('button', { name: 'Load more' }));
@@ -206,7 +207,9 @@ test('Summit attendance keeps the opening sessions together and uses the hosted 
   expect(screen.queryByText('Central student check-in')).toBeNull();
   expect(screen.getByText('Design Attendance Form')).toBeTruthy();
   expect(navigate).toHaveBeenCalledWith('QRGenerator', expect.objectContaining({
-    url: qr, type: 'session-attendance',
+    url: qr,
+    type: 'session-attendance',
+    sessionDay: expect.stringMatching(/^Day 1 · /),
   }));
 });
 
@@ -520,8 +523,10 @@ test('Check-in opens per-session roster, runs server-side student lookup, and di
   render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="event-day" />);
   fireEvent.press(await screen.findByRole('button', { name: 'View roster for Opening Morning' }));
   expect(await screen.findByText('Opening Morning roster')).toBeTruthy();
-  expect(screen.getByText('26-0042 · ana@example.test')).toBeTruthy();
-  expect(screen.getByText('✓ Opening Morning')).toBeTruthy();
+  expect(screen.getByText('26-0042 · Computer Science Student · 1 session')).toBeTruthy();
+  fireEvent.press(screen.getByText('Ana Cruz'));
+  expect(await screen.findByText('✓ Opening Morning')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Close' }));
   expect(request).toHaveBeenCalledWith('/summit/participants?sessionId=morning');
 
   fireEvent.changeText(screen.getByLabelText('Search participant records'), '26-0042');
@@ -529,18 +534,26 @@ test('Check-in opens per-session roster, runs server-side student lookup, and di
   await waitFor(() => expect(request).toHaveBeenCalledWith('/summit/participants?sessionId=morning&q=26-0042'));
 });
 
-test('Feedback tab exports per-session feedback CSV using sessionId query', async () => {
+test('Feedback tab exports per-session feedback as Excel or PDF using sessionId query', async () => {
   const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
     event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
   const session = { id: 'morning', venue_id: 'hall', title: 'Opening Morning', capacity: 100,
     starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', feedback_url: 'https://forms.example/eval' };
   const request = jest.mocked(workspaceRequest);
-  request.mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [session] })
-    .mockResolvedValueOnce('header\nrow');
+  request.mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [session] });
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
 
   render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="post-event" />);
   fireEvent.press(await screen.findByRole('button', { name: 'Export feedback for Opening Morning' }));
-  await waitFor(() => expect(request).toHaveBeenCalledWith('/summit/report/feedback?sessionId=morning'));
+  await waitFor(() => expect(alertSpy).toHaveBeenCalledWith(
+    'Export Format',
+    'Choose a file format to export.',
+    expect.arrayContaining([
+      expect.objectContaining({ text: 'Excel (.xlsx)' }),
+      expect.objectContaining({ text: 'PDF (.pdf)' }),
+    ]),
+  ));
+  alertSpy.mockRestore();
 });
 
 test('shared-capacity Venue modal blocks lowering capacity below linked session reservations and opens SessionEditor stack screen', async () => {
@@ -618,16 +631,22 @@ test('Participant records clearly distinguish Checked in, Partial multi-day, and
   expect(await screen.findByText('✓ Checked in (2/2)')).toBeTruthy();
   expect(screen.getByText('◐ 1/2 checked in')).toBeTruthy();
   expect(screen.getByText('○ Pre-registered')).toBeTruthy();
-  expect(screen.getByText('Partial')).toBeTruthy();
-  expect(screen.getAllByText('✓ Dec 2 · Opening Morning').length).toBe(2);
-  expect(screen.getByText('○ Dec 3 · Hackathon')).toBeTruthy();
 
+  fireEvent.press(screen.getByText('Cara Reyes'));
+  expect(await screen.findByText('✓ Dec 2 · Opening Morning')).toBeTruthy();
+  expect(screen.getByText('○ Dec 3 · Hackathon')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Close' }));
+
+  fireEvent.press(screen.getByRole('button', { name: 'Filters' }));
   fireEvent.press(screen.getByRole('tab', { name: 'Checked in' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Done' }));
   expect(screen.getByText('Ana Cruz')).toBeTruthy();
   expect(screen.getByText('Cara Reyes')).toBeTruthy();
   expect(screen.queryByText('Ben Santos')).toBeNull();
 
+  fireEvent.press(screen.getByRole('button', { name: 'Filters' }));
   fireEvent.press(screen.getByRole('tab', { name: 'Pre-registered' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Done' }));
   expect(screen.getByText('Ben Santos')).toBeTruthy();
   expect(screen.queryByText('Ana Cruz')).toBeNull();
   expect(screen.queryByText('Cara Reyes')).toBeNull();

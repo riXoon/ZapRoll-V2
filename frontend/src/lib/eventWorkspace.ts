@@ -138,3 +138,62 @@ export type ScheduledDashboard = {
   sessions: { id: string; title: string; venue: string; startsAt: string; capacity: number; count: number; reserved?: number }[];
   recent: { id: string; name: string; role: string; checkedInAt: string }[];
 };
+
+export type WorkspaceReportKind = 'participants' | 'attendance' | 'feedback' | 'student-colleges';
+export type WorkspaceExportFormat = 'xlsx' | 'pdf';
+
+export async function exportWorkspaceReport(
+  eventId: string,
+  kind: WorkspaceReportKind,
+  format: WorkspaceExportFormat,
+  sessionId?: string,
+  category?: string,
+) {
+  const parts = [`format=${encodeURIComponent(format === 'pdf' ? 'json' : 'xlsx')}`];
+  if (sessionId) parts.push(`sessionId=${encodeURIComponent(sessionId)}`);
+  if (category) parts.push(`category=${encodeURIComponent(category)}`);
+  const query = `?${parts.join('&')}`;
+
+  if (format === 'pdf') {
+    const [{ exportTableToPDF }, table] = await Promise.all([
+      import('../utils/exportUtils'),
+      workspaceRequest<import('../utils/exportUtils').WorkspaceReportTable>(`/${eventId}/report/${kind}${query}`),
+    ]);
+    const fileBase = `zaproll-${kind}-${eventId}${sessionId ? `-${sessionId}` : ''}`;
+    await exportTableToPDF(table, fileBase);
+    return;
+  }
+
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (isAuthRetryableFetchError(error)) throw new Error('Could not reach the sign-in service. Try again in a moment.');
+  if (!session) throw new Error('Sign in to manage events.');
+
+  const [FileSystem, Sharing] = await Promise.all([
+    import('expo-file-system/legacy'),
+    import('expo-sharing'),
+  ]);
+  if (!FileSystem.cacheDirectory || !(await Sharing.isAvailableAsync())) {
+    throw new Error('File sharing is unavailable on this device.');
+  }
+
+  const url = `${API_URL}/api/event-workspace/${eventId}/report/${kind}${query}`;
+  const uri = `${FileSystem.cacheDirectory}zaproll-${kind}-${eventId}${sessionId ? `-${sessionId}` : ''}.xlsx`;
+  let downloaded = await FileSystem.downloadAsync(url, uri, {
+    headers: { Authorization: `Bearer ${session.access_token}` },
+  });
+  if (downloaded.status === 401) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    if (refreshed.session?.access_token) {
+      downloaded = await FileSystem.downloadAsync(url, uri, {
+        headers: { Authorization: `Bearer ${refreshed.session.access_token}` },
+      });
+    }
+  }
+  if (downloaded.status !== 200) {
+    throw new Error(`Could not export Excel report (HTTP ${downloaded.status}).`);
+  }
+  await Sharing.shareAsync(downloaded.uri, {
+    mimeType: summitWorkbookMime,
+    UTI: 'org.openxmlformats.spreadsheetml.sheet',
+  });
+}

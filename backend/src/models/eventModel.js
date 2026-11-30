@@ -1,14 +1,28 @@
 const supabase = require('../config/supabase');
 const legacyDb = () => supabase.schema('legacy');
 
+const PAGE_SIZE = 1000;
+
+const fetchAllRows = async (buildQuery) => {
+  const rows = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await buildQuery().range(from, from + PAGE_SIZE - 1);
+    if (error) return { data: null, error };
+    if (!data || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < PAGE_SIZE) break;
+  }
+  return { data: rows, error: null };
+};
+
 const hydrateLegacyEvents = async (events) => {
   if (!events || events.length === 0) return [];
   const eventIds = events.map(e => e.id);
 
   const [quotasRes, regsRes, attRes, sessionsRes, postEventRes] = await Promise.all([
     legacyDb().from('event_quotas').select('*, registrations(count)').in('event_id', eventIds),
-    legacyDb().from('registrations').select('event_id, reg_type, metadata').in('event_id', eventIds),
-    legacyDb().from('attendance').select('*, registrations!participant_id(quota_id, reg_type, metadata)').in('event_id', eventIds),
+    fetchAllRows(() => legacyDb().from('registrations').select('event_id, reg_type, metadata').in('event_id', eventIds).order('id')),
+    fetchAllRows(() => legacyDb().from('attendance').select('*, registrations!participant_id(quota_id, reg_type, metadata)').in('event_id', eventIds).order('id')),
     legacyDb().from('sessions').select('*').in('event_id', eventIds),
     legacyDb().from('post_event_settings').select('*').in('event_id', eventIds),
   ]);
@@ -226,11 +240,14 @@ const getEventById = async (eventId, adminId) => {
   const [data] = await hydrateLegacyEvents([rawEvent]);
   
   // Fetch separate counts for colloquium and poster presenters
-  const { data: roleData, error: roleError } = await legacyDb()
-    .from('registrations')
-    .select('metadata->>studentRole, reg_type, id')
-    .eq('event_id', eventId)
-    .eq('metadata->>yearLevel', '4th Year');
+  const { data: roleData, error: roleError } = await fetchAllRows(() =>
+    legacyDb()
+      .from('registrations')
+      .select('metadata->>studentRole, reg_type, id')
+      .eq('event_id', eventId)
+      .eq('metadata->>yearLevel', '4th Year')
+      .order('id')
+  );
 
   const roleRegs = roleData || [];
   const posterRegCount = roleRegs.filter(r => hasStudentRole(r.studentRole, 'Poster Presenter')).length;
@@ -238,11 +255,14 @@ const getEventById = async (eventId, adminId) => {
   const colParticipantCount = roleRegs.filter(r => hasStudentRole(r.studentRole, 'Colloquium Participant')).length;
 
   // Fetch attendance for these roles
-  const { data: attendanceData } = await legacyDb()
-    .from('attendance')
-    .select('registration_id, poster_scanned_at, registrations!inner(metadata->>studentRole, metadata->>yearLevel)')
-    .eq('event_id', eventId)
-    .eq('registrations.metadata->>yearLevel', '4th Year');
+  const { data: attendanceData } = await fetchAllRows(() =>
+    legacyDb()
+      .from('attendance')
+      .select('registration_id, poster_scanned_at, registrations!inner(metadata->>studentRole, metadata->>yearLevel)')
+      .eq('event_id', eventId)
+      .eq('registrations.metadata->>yearLevel', '4th Year')
+      .order('id')
+  );
 
   const roleAttended = attendanceData || [];
   const posterAttendedCount = new Set(roleAttended.filter(a => hasStudentRole(a.registrations?.studentRole, 'Poster Presenter') && a.poster_scanned_at).map(a => a.registration_id)).size;
@@ -734,24 +754,29 @@ const getEvaluationResponses = async (eventId, sessionType = 'am-eval') => {
   }
 
   // 2. Fetch responses joined with registration data
-  const { data, error } = await legacyDb()
-    .from('evaluation_responses')
-    .select(`
-      *,
-      registrations(full_name, email, external_id, metadata)
-    `)
-    .eq('template_id', template.id);
+  const { data, error } = await fetchAllRows(() =>
+    legacyDb()
+      .from('evaluation_responses')
+      .select(`
+        *,
+        registrations(full_name, email, external_id, metadata)
+      `)
+      .eq('template_id', template.id)
+      .order('id')
+  );
 
   if (error) throw error;
   return data;
 };
 
 const getCertificateWhitelist = async (eventId) => {
-  const { data, error } = await legacyDb()
-    .from('v_certificate_eligibility')
-    .select('*')
-    .eq('event_id', eventId)
-    .eq('is_eligible', true);
+  const { data, error } = await fetchAllRows(() =>
+    legacyDb()
+      .from('v_certificate_eligibility')
+      .select('*')
+      .eq('event_id', eventId)
+      .eq('is_eligible', true)
+  );
 
   if (error) throw error;
 
@@ -777,19 +802,23 @@ const getCertificateWhitelist = async (eventId) => {
 
 const getPosterClearanceWhitelist = async (eventId) => {
   // First attempt to query v_poster_clearance_eligibility view as defined by the user
-  let { data, error } = await legacyDb()
-    .from('v_poster_clearance_eligibility')
-    .select('*')
-    .eq('event_id', eventId)
-    .eq('is_eligible', true);
+  let { data, error } = await fetchAllRows(() =>
+    legacyDb()
+      .from('v_poster_clearance_eligibility')
+      .select('*')
+      .eq('event_id', eventId)
+      .eq('is_eligible', true)
+  );
 
   // If table/view does not exist, fall back to v_poster_clearance_whitelist
   if (error && (error.code === '42P01' || error.message?.includes('Could not find the table') || error.code === 'PGRST204')) {
-    const fallback = await legacyDb()
-      .from('v_poster_clearance_whitelist')
-      .select('*')
-      .eq('event_id', eventId)
-      .eq('is_eligible', true);
+    const fallback = await fetchAllRows(() =>
+      legacyDb()
+        .from('v_poster_clearance_whitelist')
+        .select('*')
+        .eq('event_id', eventId)
+        .eq('is_eligible', true)
+    );
     
     if (fallback.error) throw fallback.error;
     data = fallback.data;

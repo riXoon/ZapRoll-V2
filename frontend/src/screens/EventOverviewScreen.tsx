@@ -1,9 +1,9 @@
 import { eventPalette as palette } from '../components/eventPalette';
 import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useFocusEffect, type NavigationProp, type ParamListBase } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowRight, BarChart3, CalendarDays, ChevronRight, ClipboardCheck, LogOut, Star, UserPlus, Users, type LucideIcon } from 'lucide-react-native';
+import { ArrowRight, BarChart3, CalendarDays, ChevronRight, ClipboardCheck, Download, LogOut, SlidersHorizontal, Star, UserPlus, Users, X, type LucideIcon } from 'lucide-react-native';
 import { BrandMark, EventBanner, eventLayout, touchHitSlop } from '../components/eventLayout';
 import { supabase } from '../lib/supabase';
 import { getCachedWorkspace, workspaceRequest, type ScheduledDashboard } from '../lib/eventWorkspace';
@@ -132,6 +132,9 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
   const [sessionSort, setSessionSort] = useState<'time' | 'fill' | 'count' | 'seats'>('time');
   const [sessionSearch, setSessionSearch] = useState('');
   const [showAllSessions, setShowAllSessions] = useState(false);
+  const [sessionFiltersOpen, setSessionFiltersOpen] = useState(false);
+  const [exportSessionId, setExportSessionId] = useState<string | null>(null);
+  const [exportPickerOpen, setExportPickerOpen] = useState(false);
   const [exportingKind, setExportingKind] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(cachedDashboard ? new Date() : null);
 
@@ -223,26 +226,24 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
     return { name: venueName, sessions: group.length, capacity: cap, count: checked, fill, peak };
   }).sort((a, b) => b.fill - a.fill || b.count - a.count);
 
-  const exportCsv = async (kind: 'participants' | 'attendance' | 'feedback') => {
+  const exportCsv = (kind: 'participants' | 'attendance' | 'feedback') => {
     if (exportingKind) return;
-    setExportingKind(kind);
-    try {
-      const csv = await workspaceRequest<string>(`/${event.id}/report/${kind}`);
-      const [FileSystem, Sharing] = await Promise.all([
-        import('expo-file-system/legacy'),
-        import('expo-sharing'),
-      ]);
-      if (!FileSystem.cacheDirectory || !(await Sharing.isAvailableAsync())) {
-        throw new Error('File sharing is unavailable on this device.');
+    const run = async (format: 'xlsx' | 'pdf') => {
+      setExportingKind(kind);
+      try {
+        const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
+        await exportWorkspaceReport(event.id, kind, format, exportSessionId || undefined);
+      } catch (cause) {
+        Alert.alert('Export failed', cause instanceof Error ? cause.message : 'Could not export report.');
+      } finally {
+        setExportingKind(null);
       }
-      const uri = `${FileSystem.cacheDirectory}zaproll-${kind}-${event.id}.csv`;
-      await FileSystem.writeAsStringAsync(uri, csv);
-      await Sharing.shareAsync(uri, { mimeType: 'text/csv' });
-    } catch (cause) {
-      Alert.alert('Export failed', cause instanceof Error ? cause.message : 'Could not export report.');
-    } finally {
-      setExportingKind(null);
-    }
+    };
+    Alert.alert('Export Format', 'Choose a file format to export.', [
+      { text: 'Excel (.xlsx)', onPress: () => void run('xlsx') },
+      { text: 'PDF (.pdf)', onPress: () => void run('pdf') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   const preRegShare = dashboard && typeof dashboard.reservedSeats === 'number' && dashboard.reservedSeats > 0
@@ -602,7 +603,7 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
               <View style={styles.grow}>
                 <Text style={styles.linkTitle}>Check-ins &amp; exports</Text>
                 <Text style={styles.hubSub}>
-                  {dashboard.recent.length ? `Latest ${dashboard.recent.length} scans` : 'No check-ins yet'} · CSV reports
+                  {dashboard.recent.length ? `Latest ${dashboard.recent.length} scans` : 'No check-ins yet'} · Excel &amp; PDF reports
                 </Text>
               </View>
               <ChevronRight size={17} color={palette.muted} />
@@ -611,156 +612,272 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
         </Section>
       </>}
 
-      {!!dashboard && !home && analyticsTab === 'sessions' && (
-        <View style={[eventLayout.panel, styles.analyticsPanel]}>
-          <View style={styles.sectionHeader}>
-            <Text accessibilityRole="header" style={styles.sectionTitle}>Attendance by session</Text>
-            <Text style={styles.panelSummary}>{filteredSessions.length} of {sessions.length}</Text>
-          </View>
-          {sessions.length > 4 && (
-            <View style={styles.searchBar}>
-              <TextInput
-                accessibilityLabel="Search sessions"
-                placeholder="Search session or venue"
-                placeholderTextColor={palette.muted}
-                value={sessionSearch}
-                onChangeText={value => { setSessionSearch(value); setShowAllSessions(false); }}
-                style={styles.searchInput}
-                autoCorrect={false}
-              />
-              {!!sessionSearch && (
-                <TouchableOpacity accessibilityRole="button" onPress={() => setSessionSearch('')} style={styles.clearBtn}>
-                  <Text style={styles.heroLink}>Clear</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
-          {days.length > 1 && <FilterChoices label="Day" options={[{ key: null, label: 'All days' }, ...days.map(value => ({ key: value, label: dateLabel(value) }))]}
-            selected={selectedDay} onSelect={value => { setDay(value); setShowAllSessions(false); }} />}
-          {venues.length > 1 && <FilterChoices label="Venue" options={[{ key: null, label: 'All venues' }, ...venues.map(value => ({ key: value, label: value }))]}
-            selected={selectedVenue} onSelect={value => { setVenue(value); setShowAllSessions(false); }} />}
-
-          {sessions.length > 1 && (
-            <View style={styles.controlsBar}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.choices}>
-                {([
-                  { key: 'time', label: 'Sort: Time' },
-                  { key: 'fill', label: 'Most crowded' },
-                  { key: 'count', label: 'Most check-ins' },
-                  { key: 'seats', label: 'Most seats left' },
-                ] as const).map(opt => {
-                  const active = sessionSort === opt.key;
-                  return (
-                    <TouchableOpacity key={opt.key} accessibilityRole="button" accessibilityState={{ selected: active }}
-                      onPress={() => setSessionSort(opt.key)} style={[styles.sortChip, active && styles.choiceSelected]}>
-                      <Text style={[styles.choiceText, active && styles.choiceTextSelected]}>{opt.label}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-              {(statusFilter !== 'all' || selectedDay !== null || selectedVenue !== null || !!sessionSearch) && (
-                <TouchableOpacity accessibilityRole="button" onPress={() => {
-                  setStatusFilter('all'); setDay(null); setVenue(null); setSessionSearch(''); setShowAllSessions(false);
-                }} style={styles.resetFiltersBtn}>
-                  <Text style={styles.resetFiltersText}>Reset filters</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
-
-          {filteredSessions.length ? <>
-            <SessionRows sessions={showAllSessions ? filteredSessions : filteredSessions.slice(0, 8)} timezone={event.timezone} onPressSession={() => showSettings('event-day')} />
-            {filteredSessions.length > 8 && (
-              <TouchableOpacity accessibilityRole="button" onPress={() => setShowAllSessions(value => !value)} style={styles.showMoreBtn}>
-                <Text style={styles.heroLink}>
-                  {showAllSessions ? 'Show fewer sessions' : `Show all ${filteredSessions.length} sessions`}
-                </Text>
-              </TouchableOpacity>
-            )}
-          </> : <Text style={styles.body}>{sessions.length ? 'No sessions match these filters.' : 'No sessions have been scheduled.'}</Text>}
-        </View>
-      )}
-
-      {!!dashboard && !home && analyticsTab === 'venues' && (
-        <View style={[eventLayout.panel, styles.cleanListPanel]}>
-          {venueRollups.length ? venueRollups.map((item, index) => {
-            const color = capacityColor(item.fill);
-            return (
+      {!!dashboard && !home && analyticsTab === 'sessions' && (() => {
+        const activeSessionFilters = Number(selectedDay !== null) + Number(selectedVenue !== null) + Number(statusFilter !== 'all') + Number(sessionSort !== 'time');
+        const sortLabels = { time: 'Time', fill: 'Most crowded', count: 'Most check-ins', seats: 'Most seats left' } as const;
+        return (
+          <View style={{ gap: 10 }}>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <View style={[styles.searchBar, { flex: 1 }]}>
+                <TextInput
+                  accessibilityLabel="Search sessions"
+                  placeholder="Search session or venue"
+                  placeholderTextColor={palette.muted}
+                  value={sessionSearch}
+                  onChangeText={value => { setSessionSearch(value); setShowAllSessions(false); }}
+                  style={styles.searchInput}
+                  autoCorrect={false}
+                />
+                {!!sessionSearch && (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setSessionSearch('')} style={styles.clearBtn}>
+                    <X size={16} color={palette.muted} />
+                  </TouchableOpacity>
+                )}
+              </View>
               <TouchableOpacity
-                key={item.name}
                 accessibilityRole="button"
-                onPress={() => openDetail('sessions', { venue: item.name })}
-                style={[styles.venueListItem, index > 0 && styles.rowDivider]}
+                accessibilityLabel="Filter sessions"
+                onPress={() => setSessionFiltersOpen(true)}
+                style={[styles.choice, activeSessionFilters > 0 && styles.choiceSelected, { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 }]}
               >
-                <View style={styles.sessionTop}>
-                  <Text style={[styles.rowTitle, styles.grow]} numberOfLines={1}>{item.name}</Text>
-                  <Text style={[styles.percentPill, { color }]}>{item.fill}%</Text>
-                </View>
-                <View style={styles.sessionMetaRow}>
-                  <Text style={styles.metaSub}>{item.sessions} {item.sessions === 1 ? 'session' : 'sessions'}</Text>
-                  <Text style={styles.count}>{item.count.toLocaleString()} / {item.capacity.toLocaleString()} check-ins</Text>
-                </View>
-                <View style={styles.progress}><View style={[styles.fill, { width: `${item.fill}%`, backgroundColor: color }]} /></View>
-              </TouchableOpacity>
-            );
-          }) : <Text style={[styles.body, { paddingVertical: 16 }]}>No venues have been configured.</Text>}
-        </View>
-      )}
-
-      {!!dashboard && !home && analyticsTab === 'reports' && <>
-        <View style={[eventLayout.panel, styles.analyticsPanel]}>
-          <Text accessibilityRole="header" style={styles.sectionTitle}>Registrations by role</Text>
-          {(() => {
-            const roleTotal = dashboard.roles.reduce((sum, r) => sum + r.count, 0) || 1;
-            return dashboard.roles.map(role => {
-              const share = Math.round((role.count / roleTotal) * 100);
-              return <View key={role.id} style={styles.roleRow}>
-                <View style={styles.sessionTop}>
-                  <Text style={[styles.rowTitle, styles.grow]}>{role.name}</Text>
-                  <Text style={styles.count}>{role.count.toLocaleString()} ({share}%)</Text>
-                </View>
-                <View style={styles.progress}><View style={[styles.fill, { width: `${share}%`, backgroundColor: palette.blue.ink }]} /></View>
-              </View>;
-            });
-          })()}
-          {!dashboard.roles.length && <Text style={styles.body}>No participant roles have been added.</Text>}
-        </View>
-
-        <View style={[eventLayout.panel, styles.analyticsPanel]}>
-          <View style={styles.sectionHeader}>
-            <Text accessibilityRole="header" style={styles.sectionTitle}>Recent check-ins</Text>
-            <Text style={styles.panelSummary}>{dashboard.recent.length}</Text>
-          </View>
-          {dashboard.recent.map(scan => <View key={scan.id} style={styles.dataRow}>
-            <View style={styles.grow}><Text style={styles.rowTitle}>{scan.name}</Text><Text style={styles.body}>{scan.role}</Text></View>
-            <Text style={styles.count}>{new Date(scan.checkedInAt).toLocaleTimeString(undefined, { timeZone: event.timezone, hour: 'numeric', minute: '2-digit' })}</Text>
-          </View>)}
-          {!dashboard.recent.length && <Text style={styles.body}>No check-ins recorded yet.</Text>}
-        </View>
-
-        <Section title="Records & exports">
-          <View style={styles.quickExportsRow}>
-            {([
-              { kind: 'participants', label: 'Participants CSV' },
-              { kind: 'attendance', label: 'Attendance CSV' },
-              { kind: 'feedback', label: 'Feedback CSV' },
-            ] as const).map(item => (
-              <TouchableOpacity key={item.kind} accessibilityRole="button" disabled={!!exportingKind}
-                onPress={() => void exportCsv(item.kind)}
-                style={[styles.quickExportBtn, exportingKind === item.kind && { opacity: 0.6 }]}>
-                <Text style={styles.quickExportText}>
-                  {exportingKind === item.kind ? 'Exporting…' : item.label}
+                <SlidersHorizontal size={15} color={activeSessionFilters > 0 ? palette.blue.ink : palette.muted} />
+                <Text style={[styles.choiceText, activeSessionFilters > 0 && styles.choiceTextSelected]}>
+                  {activeSessionFilters > 0 ? `Filter (${activeSessionFilters})` : 'Filter'}
                 </Text>
               </TouchableOpacity>
-            ))}
+            </View>
+
+            {activeSessionFilters > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.choices}>
+                {selectedDay && (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setDay(null)} style={[styles.choice, styles.choiceSelected, { flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+                    <Text style={styles.choiceTextSelected}>{dateLabel(selectedDay)}</Text>
+                    <X size={12} color={palette.blue.ink} />
+                  </TouchableOpacity>
+                )}
+                {selectedVenue && (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setVenue(null)} style={[styles.choice, styles.choiceSelected, { flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+                    <Text style={styles.choiceTextSelected}>{selectedVenue}</Text>
+                    <X size={12} color={palette.blue.ink} />
+                  </TouchableOpacity>
+                )}
+                {sessionSort !== 'time' && (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setSessionSort('time')} style={[styles.choice, styles.choiceSelected, { flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+                    <Text style={styles.choiceTextSelected}>Sort: {sortLabels[sessionSort]}</Text>
+                    <X size={12} color={palette.blue.ink} />
+                  </TouchableOpacity>
+                )}
+              </ScrollView>
+            )}
+
+            <View style={[eventLayout.panel, styles.analyticsPanel]}>
+              <View style={styles.sectionHeader}>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>Sessions</Text>
+                <Text style={styles.panelSummary}>{filteredSessions.length} of {sessions.length}</Text>
+              </View>
+              {filteredSessions.length ? <>
+                <SessionRows sessions={showAllSessions ? filteredSessions : filteredSessions.slice(0, 8)} timezone={event.timezone} onPressSession={() => showSettings('event-day')} />
+                {filteredSessions.length > 8 && (
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setShowAllSessions(value => !value)} style={styles.showMoreBtn}>
+                    <Text style={styles.heroLink}>
+                      {showAllSessions ? 'Show fewer sessions' : `Show all ${filteredSessions.length} sessions`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </> : <Text style={styles.body}>{sessions.length ? 'No sessions match these filters.' : 'No sessions have been scheduled.'}</Text>}
+            </View>
+
+            <Modal visible={sessionFiltersOpen} transparent animationType="slide" onRequestClose={() => setSessionFiltersOpen(false)}>
+              <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.72)', justifyContent: 'flex-end' }}>
+                <View style={[eventLayout.panel, { borderBottomLeftRadius: 0, borderBottomRightRadius: 0, padding: 18, gap: 16, maxHeight: '80%' }]}>
+                  <View style={styles.sectionHeader}>
+                    <Text style={styles.sectionTitle}>Filter &amp; sort sessions</Text>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => setSessionFiltersOpen(false)}>
+                      <Text style={styles.heroLink}>Done</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView contentContainerStyle={{ gap: 16 }}>
+                    {days.length > 1 && (
+                      <FilterChoices label="Day" options={[{ key: null, label: 'All days' }, ...days.map(value => ({ key: value, label: dateLabel(value) }))]}
+                        selected={selectedDay} onSelect={value => { setDay(value); setShowAllSessions(false); }} />
+                    )}
+                    {venues.length > 1 && (
+                      <FilterChoices label="Venue" options={[{ key: null, label: 'All venues' }, ...venues.map(value => ({ key: value, label: value }))]}
+                        selected={selectedVenue} onSelect={value => { setVenue(value); setShowAllSessions(false); }} />
+                    )}
+                    {sessions.length > 1 && (
+                      <View style={styles.filter}>
+                        <Text style={styles.filterLabel}>Sort by</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {(['time', 'fill', 'count', 'seats'] as const).map(key => {
+                            const active = sessionSort === key;
+                            return (
+                              <TouchableOpacity key={key} accessibilityRole="button" accessibilityState={{ selected: active }}
+                                onPress={() => setSessionSort(key)} style={[styles.choice, active && styles.choiceSelected]}>
+                                <Text style={[styles.choiceText, active && styles.choiceTextSelected]}>{sortLabels[key]}</Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    )}
+                    {activeSessionFilters > 0 && (
+                      <TouchableOpacity accessibilityRole="button" onPress={() => {
+                        setStatusFilter('all'); setDay(null); setVenue(null); setSessionSort('time'); setShowAllSessions(false); setSessionFiltersOpen(false);
+                      }} style={styles.resetFiltersBtn}>
+                        <Text style={styles.resetFiltersText}>Reset all filters</Text>
+                      </TouchableOpacity>
+                    )}
+                  </ScrollView>
+                </View>
+              </View>
+            </Modal>
           </View>
-          <View style={[eventLayout.panel, styles.toolList]}>
-            <LinkRow icon={Users} title="Participant records and exports" onPress={() => showSettings('pre-reg', true)} />
-            <LinkRow icon={ClipboardCheck} tone={palette.amber} title="Attendance exports" onPress={() => showSettings('event-day')} />
-            <LinkRow icon={Star} tone={palette.violet} title="Feedback exports" onPress={() => showSettings('post-event')} />
+        );
+      })()}
+
+      {!!dashboard && !home && analyticsTab === 'venues' && (() => {
+        const avgFill = venueRollups.length
+          ? Math.round(venueRollups.reduce((sum, item) => sum + item.fill, 0) / venueRollups.length)
+          : 0;
+        return (
+          <View style={{ gap: 10 }}>
+            <View style={styles.sectionHeader}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>Venues</Text>
+              <Text style={styles.panelSummary}>{venueRollups.length} {venueRollups.length === 1 ? 'venue' : 'venues'} · {avgFill}% avg fill</Text>
+            </View>
+            {venueRollups.length ? venueRollups.map(item => {
+              const color = capacityColor(item.fill);
+              return (
+                <TouchableOpacity
+                  key={item.name}
+                  accessibilityRole="button"
+                  onPress={() => openDetail('sessions', { venue: item.name })}
+                  style={[eventLayout.panel, { padding: 14, gap: 8 }]}
+                >
+                  <View style={styles.sessionTop}>
+                    <Text style={[styles.rowTitle, styles.grow]} numberOfLines={1}>{item.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={[styles.percentPill, { color }]}>{item.fill}%</Text>
+                      <ChevronRight size={16} color={palette.muted} />
+                    </View>
+                  </View>
+                  <Text style={styles.metaSub}>
+                    {item.sessions} {item.sessions === 1 ? 'session' : 'sessions'} · {item.count.toLocaleString()} / {item.capacity.toLocaleString()} check-ins
+                  </Text>
+                  <View style={styles.progress}><View style={[styles.fill, { width: `${item.fill}%`, backgroundColor: color }]} /></View>
+                </TouchableOpacity>
+              );
+            }) : (
+              <View style={[eventLayout.panel, styles.analyticsPanel]}>
+                <Text style={styles.body}>No venues have been configured.</Text>
+              </View>
+            )}
           </View>
-        </Section>
-      </>}
+        );
+      })()}
+
+      {!!dashboard && !home && analyticsTab === 'reports' && (() => {
+        const selectedExportSession = dashboard.sessions.find(s => s.id === exportSessionId) ?? null;
+        return (
+          <View style={{ gap: 14 }}>
+            <View style={[eventLayout.panel, styles.analyticsPanel]}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>Export reports</Text>
+              {dashboard.sessions.length > 0 && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose export session scope"
+                  onPress={() => setExportPickerOpen(true)}
+                  style={[styles.searchBar, { justifyContent: 'space-between', paddingVertical: 10 }]}
+                >
+                  <Text style={{ color: palette.text, fontSize: 14, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+                    Scope: {selectedExportSession ? selectedExportSession.title : 'All sessions'}
+                  </Text>
+                  <ChevronRight size={16} color={palette.muted} />
+                </TouchableOpacity>
+              )}
+              <View style={styles.quickExportsRow}>
+                {([
+                  { kind: 'participants', label: 'Participants' },
+                  { kind: 'attendance', label: 'Attendance' },
+                  { kind: 'feedback', label: 'Feedback' },
+                ] as const).map(item => (
+                  <TouchableOpacity key={item.kind} accessibilityRole="button" disabled={!!exportingKind}
+                    onPress={() => void exportCsv(item.kind)}
+                    style={[styles.quickExportBtn, { flexDirection: 'row', gap: 6 }, exportingKind === item.kind && { opacity: 0.6 }]}>
+                    <Download size={14} color={palette.blue.ink} />
+                    <Text style={styles.quickExportText}>
+                      {exportingKind === item.kind ? 'Exporting…' : item.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            <View style={[eventLayout.panel, styles.analyticsPanel]}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>Registrations by role</Text>
+              {(() => {
+                const roleTotal = dashboard.roles.reduce((sum, r) => sum + r.count, 0) || 1;
+                return dashboard.roles.map(role => {
+                  const share = Math.round((role.count / roleTotal) * 100);
+                  return <View key={role.id} style={styles.roleRow}>
+                    <View style={styles.sessionTop}>
+                      <Text style={[styles.rowTitle, styles.grow]}>{role.name}</Text>
+                      <Text style={styles.count}>{role.count.toLocaleString()} ({share}%)</Text>
+                    </View>
+                    <View style={styles.progress}><View style={[styles.fill, { width: `${share}%`, backgroundColor: palette.blue.ink }]} /></View>
+                  </View>;
+                });
+              })()}
+              {!dashboard.roles.length && <Text style={styles.body}>No participant roles have been added.</Text>}
+            </View>
+
+            <View style={[eventLayout.panel, styles.analyticsPanel]}>
+              <View style={styles.sectionHeader}>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>Recent check-ins</Text>
+                <Text style={styles.panelSummary}>{Math.min(5, dashboard.recent.length)} of {dashboard.recent.length}</Text>
+              </View>
+              {dashboard.recent.slice(0, 5).map(scan => (
+                <View key={scan.id} style={styles.dataRow}>
+                  <Text style={[styles.rowTitle, styles.grow]} numberOfLines={1}>
+                    {scan.name} <Text style={styles.body}>· {scan.role}</Text>
+                  </Text>
+                  <Text style={styles.count}>{new Date(scan.checkedInAt).toLocaleTimeString(undefined, { timeZone: event.timezone, hour: 'numeric', minute: '2-digit' })}</Text>
+                </View>
+              ))}
+              {!dashboard.recent.length && <Text style={styles.body}>No check-ins recorded yet.</Text>}
+            </View>
+
+            <Modal visible={exportPickerOpen} transparent animationType="slide" onRequestClose={() => setExportPickerOpen(false)}>
+              <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.72)', justifyContent: 'flex-end' }}>
+                <View style={[eventLayout.panel, { borderBottomLeftRadius: 0, borderBottomRightRadius: 0, padding: 18, gap: 12, maxHeight: '75%' }]}>
+                  <View style={styles.sectionHeader}>
+                    <Text style={styles.sectionTitle}>Export session scope</Text>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => setExportPickerOpen(false)}>
+                      <Text style={styles.heroLink}>Done</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView contentContainerStyle={{ gap: 8 }}>
+                    {[{ id: null, title: 'All sessions (entire event)' }, ...dashboard.sessions.map(s => ({ id: s.id, title: s.title }))].map(opt => {
+                      const active = exportSessionId === opt.id;
+                      return (
+                        <TouchableOpacity
+                          key={opt.id ?? 'all'}
+                          accessibilityRole="button"
+                          onPress={() => { setExportSessionId(opt.id); setExportPickerOpen(false); }}
+                          style={[styles.choice, active && styles.choiceSelected, { paddingVertical: 12 }]}
+                        >
+                          <Text style={[styles.choiceText, active && styles.choiceTextSelected]}>{opt.title}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              </View>
+            </Modal>
+          </View>
+        );
+      })()}
     </ScrollView>
   </View>;
 }
@@ -837,17 +954,17 @@ const styles = StyleSheet.create({
   iconTile: { backgroundColor: '#203659', width: 34, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   linkTitle: { flex: 1, color: '#eaf2ff', fontSize: 15, fontWeight: '600' },
   body: eventLayout.body,
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  metric: { flexBasis: '46%', flexGrow: 1, padding: 14, gap: 6 },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10 },
+  metric: { width: '48.5%', padding: 14, gap: 6 },
   metricIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   metricAccent: { width: 16, height: 3, borderRadius: 2, marginBottom: 4 },
   metricLabel: { color: palette.secondary, fontSize: 13, fontWeight: '600' },
   metricSub: { color: palette.muted, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  metricWide: { flexBasis: '100%' },
-  metricQuarter: { flexBasis: '22%' },
+  metricWide: { width: '100%' },
+  metricQuarter: { width: '23.5%' },
   metricValue: { color: palette.text, fontWeight: '800', fontSize: 28, letterSpacing: -0.7, fontVariant: ['tabular-nums'] },
-  menuGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  menuBtn: { flexBasis: '47%', flexGrow: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 14, minHeight: 58 },
+  menuGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10 },
+  menuBtn: { width: '48.5%', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 14, minHeight: 58 },
   menuBtnText: { flex: 1, color: palette.text, fontSize: 14, fontWeight: '700' },
   funnelCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: palette.surface, borderRadius: 18, borderWidth: 1, borderColor: palette.edge, paddingVertical: 14, paddingHorizontal: 8 },
   funnelCell: { flex: 1, alignItems: 'center', gap: 2 },

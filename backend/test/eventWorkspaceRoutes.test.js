@@ -31,6 +31,7 @@ let studentPreRegistrationColumnPresent = true;
 let hostedSummitAttendance = false;
 let summitNativeRegistrationOpen = false;
 let summitNativeStudentOnly = true;
+let preregAvailabilityMock;
 const scopedReads = [];
 
 async function makeSummitWorkbook(responses, uses1904 = false) {
@@ -198,6 +199,11 @@ before(async () => {
       }
       if (name === 'submit_scheduled_walkin') {
         return Promise.resolve({ data: { checkin_id: 'walkin-receipt', checked_in_at: '2026-12-02T01:00:00Z', participant_id: 'p-walkin', session_id: payload.p_session, source: 'walk-in', created: true } });
+      }
+      if (name === 'get_scheduled_prereg_availability') {
+        return preregAvailabilityMock
+          ? Promise.resolve({ data: preregAvailabilityMock })
+          : Promise.resolve({ error: { code: 'PGRST202', message: 'not found' } });
       }
       return Promise.resolve({ data: { checkin_id: 'receipt', created: true,
         ...(name !== 'submit_scheduled_student_attendance' && { display_name: 'Student' }) } });
@@ -1031,5 +1037,84 @@ test('unified attendance template saves placeholders and resolves dynamic header
     customSchedule = undefined;
     customVenues = undefined;
     delete process.env.ZAPROLL_WEBFORM_BASE_URL;
+  }
+});
+
+test('pre-registration config and form expose per-session venue availability and forward session_ids', async () => {
+  const morningId = '11111111-1111-4111-8111-111111111111';
+  const afternoonId = '22222222-2222-4222-8222-222222222222';
+  const link = `https://forms.example.edu/forms/${eventId}?type=pre-registration`;
+  const template = { title: 'Event Pre-Registration', questions: [{ id: 'p1', title: 'Details', description: '', questions: [] }] };
+  sharedPreRegistration = [{
+    id: roleId, event_id: eventId, name: 'Students', registration_capacity: 200,
+    registration_url: link, registration_template: template, required_fields: [],
+  }];
+  manualOpen = true;
+  preregAvailabilityMock = {
+    roles: [{ id: roleId, registration_capacity: 200, registered_count: 100, remaining_slots: 100, full: false }],
+    sessions: [
+      { id: morningId, title: 'Morning Session', venue: 'Auditorium', startsAt: '2026-12-02T01:00:00Z', endsAt: '2026-12-02T04:00:00Z', capacity: 100, reserved: 100, remainingSeats: 0, full: true, roleRemaining: { [roleId]: 0 } },
+      { id: afternoonId, title: 'Afternoon Session', venue: 'Auditorium', startsAt: '2026-12-02T05:00:00Z', endsAt: '2026-12-02T08:00:00Z', capacity: 100, reserved: 25, remainingSeats: 75, full: false, roleRemaining: { [roleId]: 75 } },
+    ],
+  };
+  const formHeaders = { 'Content-Type': 'application/json', 'X-ZapRoll-Forms-Key': 'local-test-key' };
+  try {
+    // 1. Config exposes sessions with remaining seats & acceptingRegistrations = true while afternoon has seats
+    const configRes = await fetch(`${base}/${eventId}/config?form=pre-registration`);
+    assert.equal(configRes.status, 200);
+    const { data: config } = await configRes.json();
+    assert.equal(config.full, false);
+    assert.equal(config.acceptingRegistrations, true);
+    assert.equal(config.roles[0].registeredCount, 100);
+    assert.equal(config.roles[0].remainingSlots, 100);
+    assert.equal(config.sessions.length, 2);
+    assert.equal(config.sessions[0].full, true);
+    assert.equal(config.sessions[0].remainingSeats, 0);
+    assert.equal(config.sessions[1].full, false);
+    assert.equal(config.sessions[1].remainingSeats, 75);
+
+    // 2. Form endpoint also exposes session availability when active
+    const formRes = await fetch(`${base}/forms/${roleId}?type=pre-registration`);
+    assert.equal(formRes.status, 200);
+    const { data: form } = await formRes.json();
+    assert.equal(form.acceptingRegistrations, true);
+    assert.equal(form.sessions.length, 2);
+
+    // 3. When all sessions are full, config & form report full = true and acceptingRegistrations = false
+    preregAvailabilityMock = {
+      ...preregAvailabilityMock,
+      sessions: preregAvailabilityMock.sessions.map(s => ({ ...s, reserved: s.capacity, remainingSeats: 0, full: true })),
+    };
+    const fullConfig = (await (await fetch(`${base}/${eventId}/config?form=pre-registration`)).json()).data;
+    assert.equal(fullConfig.full, true);
+    assert.equal(fullConfig.acceptingRegistrations, false);
+    const fullForm = (await (await fetch(`${base}/forms/${roleId}?type=pre-registration`)).json()).data;
+    assert.equal(fullForm.full, true);
+    assert.equal(fullForm.acceptingRegistrations, false);
+
+    // 4. Submission validates session_ids and forwards them to submit_scheduled_event
+    const badSessions = await fetch(`${base}/${eventId}/submissions/pre-registration`, {
+      method: 'POST', headers: formHeaders,
+      body: JSON.stringify({ email: 'a@example.test', full_name: 'Alice', role_id: roleId, session_ids: [] }),
+    });
+    assert.equal(badSessions.status, 400);
+
+    const invalidUuid = await fetch(`${base}/${eventId}/submissions/pre-registration`, {
+      method: 'POST', headers: formHeaders,
+      body: JSON.stringify({ email: 'a@example.test', full_name: 'Alice', role_id: roleId, session_ids: ['not-a-uuid'] }),
+    });
+    assert.equal(invalidUuid.status, 400);
+
+    const okSubmit = await fetch(`${base}/${eventId}/submissions/pre-registration`, {
+      method: 'POST', headers: formHeaders,
+      body: JSON.stringify({ email: 'a@example.test', full_name: 'Alice', role_id: roleId, session_ids: [afternoonId] }),
+    });
+    assert.equal(okSubmit.status, 201);
+    assert.equal(submission.name, 'submit_scheduled_event');
+    assert.deepEqual(submission.payload.p_data.session_ids, [afternoonId]);
+  } finally {
+    preregAvailabilityMock = undefined;
+    sharedPreRegistration = undefined;
+    manualOpen = false;
   }
 });

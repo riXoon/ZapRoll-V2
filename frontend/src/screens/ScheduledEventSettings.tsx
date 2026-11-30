@@ -1,12 +1,12 @@
 import { eventPalette as palette } from '../components/eventPalette';
-import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { NavigationProp, ParamListBase, useFocusEffect } from '@react-navigation/native';
 import { styles as theme } from '../components/eventSettingsStyles';
 import { SettingsHeading } from '../components/SettingsHeading';
 import { eventLayout, touchHitSlop } from '../components/eventLayout';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
-import { Calendar, ChevronRight, Clock, LayoutDashboard, Users, Plus, Star, ClipboardCheck, Save, QrCode, MapPin, Pencil, Download, type LucideIcon } from 'lucide-react-native';
+import { Calendar, ChevronRight, Clock, LayoutDashboard, Users, Plus, Star, ClipboardCheck, Save, QrCode, MapPin, Pencil, Download, SlidersHorizontal, X, type LucideIcon } from 'lucide-react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
@@ -23,6 +23,7 @@ type Session = {
   checkin_opens_at: string; walkins_open_at: string; capacity: number;
   reserved_students: number; role_caps: Record<string, number>; attendance_url: string | null; feedback_url: string | null;
   attendance_open_override?: boolean | null;
+  feedback_open?: boolean;
   checkins?: { count: number }[];
   reservations?: { count: number }[];
   reserved?: number;
@@ -67,11 +68,17 @@ type VenueResize = {
 };
 type PickerMode = 'date' | 'datetime' | 'time';
 
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+const shortDayFormatter = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric' });
+const shortDayCache = new Map<string, string>();
+
 function shortDayLabel(iso?: string) {
   if (!iso) return '';
-  const day = localDateTime(iso, 'Asia/Manila').slice(0, 10);
-  if (!day) return '';
-  return new Date(day + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const cached = shortDayCache.get(iso);
+  if (cached !== undefined) return cached;
+  const formatted = shortDayFormatter.format(new Date(iso));
+  shortDayCache.set(iso, formatted);
+  return formatted;
 }
 
 function dayLabel(day: string) {
@@ -82,10 +89,15 @@ function dayLabel(day: string) {
 
 function localDateTime(value: string | null, timezone: string) {
   if (!value) return '';
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(value));
+  let formatter = dateTimeFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    dateTimeFormatters.set(timezone, formatter);
+  }
+  const parts = formatter.formatToParts(new Date(value));
   const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
   return `${date.year}-${date.month}-${date.day} ${date.hour}:${date.minute}`;
 }
@@ -383,6 +395,540 @@ type Props = {
   scrollToTop?: () => void;
 };
 
+type AttendanceFilter = 'all' | 'checked-in' | 'pre-reg' | 'walk-in';
+type AttendanceState = 'checked' | 'partial' | 'pending';
+
+const ParticipantCardRow = React.memo(function ParticipantCardRow({
+  person,
+  categoryName,
+  state,
+  hasActiveSessionFilter,
+  onPress,
+}: {
+  person: Person;
+  categoryName?: string;
+  state: AttendanceState;
+  hasActiveSessionFilter: boolean;
+  onPress: (person: Person, categoryName?: string, state?: AttendanceState) => void;
+}) {
+  const isWalkIn = (person.source || '').toLowerCase().includes('walk');
+  const sessionsList = person.sessions ?? [];
+  const checkedInCount = sessionsList.filter(s => s.checked_in).length;
+  const statusLabel = state === 'checked'
+    ? (!hasActiveSessionFilter && sessionsList.length > 1
+      ? `✓ Checked in (${checkedInCount}/${sessionsList.length})`
+      : '✓ Checked in')
+    : state === 'partial'
+      ? `◐ ${checkedInCount}/${sessionsList.length} checked in`
+      : (isWalkIn ? '○ Walk-in' : '○ Pre-registered');
+  const badgeStyle = state === 'checked'
+    ? registration.statusBadgeChecked
+    : state === 'partial'
+      ? registration.statusBadgePartial
+      : registration.statusBadgePending;
+  const badgeColor = state === 'checked'
+    ? palette.emerald.ink
+    : state === 'partial'
+      ? palette.blue.ink
+      : palette.amber.ink;
+  const rowAccent = state === 'checked'
+    ? registration.personRowChecked
+    : state === 'partial'
+      ? registration.personRowPartial
+      : undefined;
+  const sourceTag = isWalkIn ? 'Walk-in' : 'Pre-reg';
+  const primarySub = [person.student_number, categoryName || sourceTag].filter(Boolean).join(' · ');
+  const sessionNote = sessionsList.length > 0
+    ? `${sessionsList.length} ${sessionsList.length === 1 ? 'session' : 'sessions'}`
+    : '';
+
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      onPress={() => onPress(person, categoryName, state)}
+      activeOpacity={0.75}
+      style={[registration.personRow, rowAccent]}
+    >
+      <View style={registration.personTop}>
+        <Text style={registration.personName} numberOfLines={1}>{person.full_name}</Text>
+        <View style={[registration.statusBadge, badgeStyle]}>
+          <Text style={[registration.statusBadgeText, { color: badgeColor }]}>
+            {statusLabel}
+          </Text>
+        </View>
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <Text style={[registration.personMeta, { flex: 1 }]} numberOfLines={1}>
+          {[primarySub, sessionNote].filter(Boolean).join(' · ')}
+        </Text>
+        <ChevronRight size={15} color={palette.muted} />
+      </View>
+    </TouchableOpacity>
+  );
+});
+
+const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
+  participants,
+  sessions,
+  roles,
+  busy,
+  onLoad,
+  onExport,
+  onClose,
+}: {
+  participants: ParticipantPage & { category?: string; sessionId?: string; query?: string };
+  sessions: Session[];
+  roles: Role[];
+  busy: boolean;
+  onLoad: (after?: string, category?: string, sessionId?: string, q?: string) => void;
+  onExport: (format: 'xlsx' | 'pdf', sessionId?: string, category?: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState(participants.query || '');
+  const [filter, setFilter] = useState<AttendanceFilter>('all');
+  const [showFilters, setShowFilters] = useState(false);
+  const [inspected, setInspected] = useState<{ person: Person; categoryName?: string; state: AttendanceState } | null>(null);
+
+  const roleNameById = useMemo(
+    () => new Map(roles.map(role => [role.id, role.name])),
+    [roles],
+  );
+  const activeSessionFilter = useMemo(
+    () => sessions.find(s => s.id === participants.sessionId),
+    [sessions, participants.sessionId],
+  );
+
+  const getAttendanceState = useCallback((person: Person): AttendanceState => {
+    const list = person.sessions ?? [];
+    if (activeSessionFilter) {
+      return list.some(s => s.id === activeSessionFilter.id && s.checked_in) ? 'checked' : 'pending';
+    }
+    const checkedCount = list.filter(s => s.checked_in).length;
+    if (checkedCount === 0) return 'pending';
+    if (list.length > 1 && checkedCount < list.length) return 'partial';
+    return 'checked';
+  }, [activeSessionFilter]);
+
+  const { decoratedPeople, fullCheckedTotal, partialTotal, checkedInTotal, pendingTotal } = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    const serverMatched = participants.query?.toLowerCase() === normalizedQuery;
+    const matched: { person: Person; state: AttendanceState; categoryName?: string }[] = [];
+    let full = 0;
+    let partial = 0;
+    for (const person of participants.people) {
+      const categoryName = person.participant_category ?? roleNameById.get(person.role_id);
+      if (normalizedQuery && !serverMatched) {
+        const hit = [person.full_name, person.email, person.student_number, categoryName, person.participant_category_other]
+          .some(value => value && String(value).toLowerCase().includes(normalizedQuery));
+        if (!hit) continue;
+      }
+      const state = getAttendanceState(person);
+      if (state === 'checked') full++;
+      else if (state === 'partial') partial++;
+      matched.push({ person, state, categoryName });
+    }
+    const checked = full + partial;
+    return {
+      decoratedPeople: matched,
+      fullCheckedTotal: full,
+      partialTotal: partial,
+      checkedInTotal: checked,
+      pendingTotal: matched.length - checked,
+    };
+  }, [participants.people, participants.query, query, roleNameById, getAttendanceState]);
+
+  const filteredPeople = useMemo(() => {
+    if (filter === 'all') return decoratedPeople;
+    return decoratedPeople.filter(({ person, state }) => {
+      const sourceNorm = (person.source || '').toLowerCase();
+      if (filter === 'checked-in') return state !== 'pending';
+      if (filter === 'pre-reg') return state === 'pending' && !sourceNorm.includes('walk');
+      return sourceNorm.includes('walk');
+    });
+  }, [decoratedPeople, filter]);
+
+  const activeFilterCount = (filter !== 'all' ? 1 : 0)
+    + (participants.sessionId ? 1 : 0)
+    + (participants.category ? 1 : 0);
+
+  const runServerSearch = useCallback(() => {
+    setShowFilters(false);
+    onLoad(undefined, participants.category, participants.sessionId, query);
+  }, [onLoad, participants.category, participants.sessionId, query]);
+
+  const openExportPrompt = useCallback(() => {
+    Alert.alert('Export Participant Records', 'Choose a file format to export the current filtered list.', [
+      { text: 'Excel (.xlsx)', onPress: () => onExport('xlsx', participants.sessionId, participants.category) },
+      { text: 'PDF (.pdf)', onPress: () => onExport('pdf', participants.sessionId, participants.category) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }, [onExport, participants.sessionId, participants.category]);
+
+  const handleInspect = useCallback((person: Person, categoryName?: string, state: AttendanceState = 'pending') => {
+    setInspected({ person, categoryName, state });
+  }, []);
+
+  const renderItem = useCallback(({ item }: { item: { person: Person; state: AttendanceState; categoryName?: string } }) => (
+    <ParticipantCardRow
+      person={item.person}
+      categoryName={item.categoryName}
+      state={item.state}
+      hasActiveSessionFilter={Boolean(activeSessionFilter)}
+      onPress={handleInspect}
+    />
+  ), [activeSessionFilter, handleInspect]);
+
+  const keyExtractor = useCallback((item: { person: Person }) => item.person.id, []);
+
+  const statusLabels: Record<AttendanceFilter, string> = {
+    all: 'All',
+    'checked-in': 'Checked in',
+    'pre-reg': 'Pre-registered',
+    'walk-in': 'Walk-in',
+  };
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={() => !busy && onClose()}>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
+        <View style={[setupStyles.sheetContainer, { maxHeight: '92%' }]}>
+          <View style={setupStyles.sheetHeader}>
+            <View style={registration.copy}>
+              <Text accessibilityRole="header" style={setupStyles.sheetTitle}>
+                {activeSessionFilter ? `${activeSessionFilter.title} roster` : 'Participant records'}
+              </Text>
+              <Text style={setupStyles.sheetSub}>
+                {filteredPeople.length.toLocaleString()} shown
+                {decoratedPeople.length > 0 ? ` · ${checkedInTotal} checked in · ${pendingTotal} pending` : ''}
+                {participants.next ? ' · more available' : ''}
+              </Text>
+            </View>
+            <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={onClose} style={setupStyles.sheetCloseBtn}>
+              <Text style={setupStyles.sheetCloseText}>Back</Text>
+            </TouchableOpacity>
+          </View>
+
+          <FlatList
+            data={filteredPeople}
+            keyExtractor={keyExtractor}
+            renderItem={renderItem}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={setupStyles.sheetBody}
+            initialNumToRender={12}
+            maxToRenderPerBatch={10}
+            windowSize={5}
+            removeClippedSubviews={Platform.OS === 'android'}
+            ListHeaderComponent={
+              <View style={{ gap: 8, marginBottom: 4 }}>
+                <View style={registration.searchBox}>
+                  <TextInput
+                    accessibilityLabel="Search participant records"
+                    placeholder="Search name, email, or student number"
+                    placeholderTextColor={palette.muted}
+                    value={query}
+                    onChangeText={setQuery}
+                    onSubmitEditing={runServerSearch}
+                    returnKeyType="search"
+                    style={registration.searchInput}
+                    autoCorrect={false}
+                  />
+                  {!!query && (
+                    <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => {
+                      setQuery('');
+                      if (participants.query) onLoad(undefined, participants.category, participants.sessionId, '');
+                    }} style={registration.clearSearch}>
+                      <X size={16} color={palette.muted} />
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="Search server" disabled={busy}
+                    onPress={runServerSearch} style={registration.searchActionBtn}>
+                    <Text style={registration.searchActionText}>Search</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Filters"
+                    disabled={busy}
+                    onPress={() => setShowFilters(true)}
+                    style={[
+                      registration.ghostPill,
+                      {
+                        flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10,
+                        borderColor: activeFilterCount > 0 ? palette.blue.edge : palette.edge,
+                        backgroundColor: activeFilterCount > 0 ? palette.blue.surface : palette.canvas,
+                      },
+                    ]}
+                  >
+                    <SlidersHorizontal size={15} color={activeFilterCount > 0 ? palette.blue.ink : palette.text} />
+                    <Text style={[registration.ghostPillText, activeFilterCount > 0 && { color: palette.blue.ink }]}>
+                      {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : 'Filters'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Export records"
+                    disabled={busy}
+                    onPress={openExportPrompt}
+                    style={[
+                      registration.ghostPill,
+                      { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10 },
+                    ]}
+                  >
+                    <Download size={15} color={palette.blue.ink} />
+                    <Text style={registration.ghostPillText}>Export</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {activeFilterCount > 0 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+                    {filter !== 'all' && (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() => setFilter('all')}
+                        style={{
+                          flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5,
+                          borderRadius: 999, backgroundColor: palette.blue.surface, borderWidth: 1, borderColor: palette.blue.edge,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: palette.blue.ink }}>{statusLabels[filter]}</Text>
+                        <X size={12} color={palette.blue.ink} />
+                      </TouchableOpacity>
+                    )}
+                    {activeSessionFilter && (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() => onLoad(undefined, participants.category, undefined, query)}
+                        style={{
+                          flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5,
+                          borderRadius: 999, backgroundColor: palette.amber.surface, borderWidth: 1, borderColor: palette.amber.edge,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: palette.amber.ink }} numberOfLines={1}>
+                          {activeSessionFilter.title}
+                        </Text>
+                        <X size={12} color={palette.amber.ink} />
+                      </TouchableOpacity>
+                    )}
+                    {participants.category && (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() => onLoad(undefined, undefined, participants.sessionId, query)}
+                        style={{
+                          flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5,
+                          borderRadius: 999, backgroundColor: palette.violet.surface, borderWidth: 1, borderColor: palette.violet.edge,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: palette.violet.ink }} numberOfLines={1}>
+                          {participantCategoryLabel(participants.category, participants.categoryCounts)}
+                        </Text>
+                        <X size={12} color={palette.violet.ink} />
+                      </TouchableOpacity>
+                    )}
+                  </ScrollView>
+                )}
+              </View>
+            }
+            ListEmptyComponent={
+              <Text style={[registration.detail, { paddingVertical: 20, textAlign: 'center' }]}>
+                {participants.people.length ? 'No loaded participants match this filter.' : participants.query ? 'No participants match that search.' : participants.sessionId ? 'No registrations in this session.' : participants.category ? 'No registrations in this category.' : 'No registrations yet.'}
+              </Text>
+            }
+            ListFooterComponent={
+              participants.next ? (
+                <Action title="Load more" disabled={busy}
+                  onPress={() => onLoad(participants.next!, participants.category, participants.sessionId, participants.query)} />
+              ) : null
+            }
+          />
+
+          {/* Single Unified Filter Sheet */}
+          <Modal visible={showFilters} transparent animationType="slide" onRequestClose={() => setShowFilters(false)}>
+            <View style={setupStyles.sheetBackdrop}>
+              <View style={[setupStyles.sheetContainer, { maxHeight: '82%' }]}>
+                <View style={setupStyles.sheetHeader}>
+                  <Text style={setupStyles.sheetTitle}>Filter participants</Text>
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setShowFilters(false)} style={setupStyles.sheetCloseBtn}>
+                    <Text style={setupStyles.sheetCloseText}>Done</Text>
+                  </TouchableOpacity>
+                </View>
+                <ScrollView contentContainerStyle={[setupStyles.sheetBody, { gap: 16 }]}>
+                  <View style={{ gap: 8 }}>
+                    <Text style={registration.fieldLabel}>Status</Text>
+                    <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      {(['all', 'checked-in', 'pre-reg', 'walk-in'] as const).map(key => {
+                        const active = filter === key;
+                        return (
+                          <TouchableOpacity
+                            key={key}
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setFilter(key)}
+                            style={[
+                              registration.sourceChip,
+                              { flex: undefined, paddingHorizontal: 14, paddingVertical: 8 },
+                              active && registration.sourceChipActive,
+                            ]}
+                          >
+                            <Text style={[registration.sourceChipText, active && { color: palette.blue.ink, fontWeight: '700' }]}>
+                              {statusLabels[key]}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {!!sessions.length && (
+                    <View style={{ gap: 8 }}>
+                      <Text style={registration.fieldLabel}>Session</Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {[{ id: undefined, title: 'All sessions' }, ...sessions.map(s => ({ id: s.id, title: s.title }))].map(item => {
+                          const active = participants.sessionId === item.id;
+                          return (
+                            <TouchableOpacity
+                              key={item.id ?? 'all-sessions'}
+                              accessibilityRole="button"
+                              disabled={busy}
+                              onPress={() => {
+                                onLoad(undefined, participants.category, item.id, query);
+                                setShowFilters(false);
+                              }}
+                              style={[
+                                registration.sourceChip,
+                                { flex: undefined, paddingHorizontal: 12, paddingVertical: 8 },
+                                active && registration.sourceChipActive,
+                              ]}
+                            >
+                              <Text style={[registration.sourceChipText, active && { color: palette.blue.ink, fontWeight: '700' }]}>
+                                {item.title}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  {!!participants.categories?.length && (
+                    <View style={{ gap: 8 }}>
+                      <Text style={registration.fieldLabel}>Participant category</Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {[undefined, ...participants.categories].map(cat => {
+                          const active = participants.category === cat;
+                          const label = cat ? participantCategoryLabel(cat, participants.categoryCounts) : 'All categories';
+                          return (
+                            <TouchableOpacity
+                              key={cat ?? 'all-categories'}
+                              accessibilityRole="button"
+                              disabled={busy}
+                              onPress={() => {
+                                onLoad(undefined, cat, participants.sessionId, query);
+                                setShowFilters(false);
+                              }}
+                              style={[
+                                registration.sourceChip,
+                                { flex: undefined, paddingHorizontal: 12, paddingVertical: 8 },
+                                active && registration.sourceChipActive,
+                              ]}
+                            >
+                              <Text style={[registration.sourceChipText, active && { color: palette.blue.ink, fontWeight: '700' }]}>
+                                {label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  {activeFilterCount > 0 && (
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setFilter('all');
+                        onLoad(undefined, undefined, undefined, query);
+                        setShowFilters(false);
+                      }}
+                      style={[registration.ghostPill, { alignItems: 'center', paddingVertical: 12, borderColor: palette.rose.edge }]}
+                    >
+                      <Text style={[registration.ghostPillText, { color: palette.rose.ink }]}>Reset all filters</Text>
+                    </TouchableOpacity>
+                  )}
+                </ScrollView>
+              </View>
+            </View>
+          </Modal>
+
+          {/* Participant Detail Sheet (tap any row) */}
+          <Modal visible={!!inspected} transparent animationType="slide" onRequestClose={() => setInspected(null)}>
+            <View style={setupStyles.sheetBackdrop}>
+              {inspected && (
+                <View style={[setupStyles.sheetContainer, { maxHeight: '78%' }]}>
+                  <View style={setupStyles.sheetHeader}>
+                    <View style={registration.copy}>
+                      <Text style={setupStyles.sheetTitle}>{inspected.person.full_name}</Text>
+                      <Text style={setupStyles.sheetSub}>
+                        {[(inspected.person.source || '').toLowerCase().includes('walk') ? 'Walk-in' : 'Pre-registered', inspected.categoryName].filter(Boolean).join(' · ')}
+                      </Text>
+                    </View>
+                    <TouchableOpacity accessibilityRole="button" onPress={() => setInspected(null)} style={setupStyles.sheetCloseBtn}>
+                      <Text style={setupStyles.sheetCloseText}>Close</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView contentContainerStyle={[setupStyles.sheetBody, { gap: 12 }]}>
+                    {!!inspected.person.student_number && (
+                      <View style={{ gap: 2 }}>
+                        <Text style={registration.fieldLabel}>Student number</Text>
+                        <Text style={registration.personName}>{inspected.person.student_number}</Text>
+                      </View>
+                    )}
+                    {!!inspected.person.email && (
+                      <View style={{ gap: 2 }}>
+                        <Text style={registration.fieldLabel}>Email</Text>
+                        <Text style={registration.personMeta}>{inspected.person.email}</Text>
+                      </View>
+                    )}
+                    {!!inspected.person.participant_category_other && (
+                      <View style={{ gap: 2 }}>
+                        <Text style={registration.fieldLabel}>Category note</Text>
+                        <Text style={registration.personMeta}>{inspected.person.participant_category_other}</Text>
+                      </View>
+                    )}
+                    <View style={{ gap: 8 }}>
+                      <Text style={registration.fieldLabel}>
+                        Sessions ({(inspected.person.sessions ?? []).length})
+                      </Text>
+                      {(inspected.person.sessions ?? []).length > 0 ? (
+                        <View style={registration.sessionBadges}>
+                          {(inspected.person.sessions ?? []).map(session => {
+                            const dayPrefix = shortDayLabel(session.starts_at);
+                            const label = dayPrefix ? `${dayPrefix} · ${session.title}` : session.title;
+                            return (
+                              <View key={session.id} style={[registration.sessionBadge, session.checked_in && registration.sessionBadgeChecked]}>
+                                <Text style={[registration.sessionBadgeText, session.checked_in && registration.sessionBadgeCheckedText]}>
+                                  {session.checked_in ? '✓ ' : '○ '}{label}
+                                </Text>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <Text style={registration.personMeta}>No session registrations recorded.</Text>
+                      )}
+                    </View>
+                  </ScrollView>
+                </View>
+              )}
+            </View>
+          </Modal>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+});
+
 export default function ScheduledEventSettings({ navigation, event, activeTab, showParticipants, scrollToTop }: Props) {
   const { selectEvent } = useEventSelection();
   const isSetup = activeTab === 'setup';
@@ -402,10 +948,6 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const [chosenVenueId, setChosenVenueId] = useState<string | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
   const [participants, setParticipants] = useState<(ParticipantPage & { category?: string; sessionId?: string; query?: string }) | null>(null);
-  const [showParticipantCategories, setShowParticipantCategories] = useState(false);
-  const [showParticipantSessions, setShowParticipantSessions] = useState(false);
-  const [participantQuery, setParticipantQuery] = useState('');
-  const [participantSource, setParticipantSource] = useState<'all' | 'checked-in' | 'pre-reg' | 'walk-in'>('all');
   const [showSessionAdvanced, setShowSessionAdvanced] = useState(false);
   const [staffCheckin, setStaffCheckin] = useState<{
     session: Session; identity: string; error?: string; receipt?: string;
@@ -450,8 +992,6 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
       people: after && current ? [...current.people, ...page.people] : page.people,
       categoryCounts: page.categoryCounts ?? current?.categoryCounts,
     }));
-    setShowParticipantCategories(false);
-    setShowParticipantSessions(false);
   }), [event.id, perform, refresh]);
 
   useFocusEffect(useCallback(() => {
@@ -547,9 +1087,18 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     ]);
   };
 
-  const showQr = (link: string, title: string, type?: string) => {
+  const showQr = (link: string, title: string, type?: string, sessionDayLabel?: string, sessionDayNumber?: number) => {
     if (!selected) return;
-    navigation.navigate('QRGenerator', { url: link, title, eventName: selected.event.name, eventMode: 'scheduled', isOpen: true, type });
+    navigation.navigate('QRGenerator', {
+      url: link,
+      title,
+      eventName: selected.event.name,
+      eventMode: 'scheduled',
+      isOpen: true,
+      type,
+      ...(sessionDayLabel ? { sessionDay: sessionDayLabel } : {}),
+      ...(sessionDayNumber ? { sessionDayNumber } : {}),
+    });
   };
 
   const sessions = selected?.sessions ?? [];
@@ -578,15 +1127,19 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     })
     : [];
 
-  const share = (kind: 'participants' | 'attendance' | 'feedback' | 'student-colleges', sessionId?: string) => perform(async () => {
+  const share = (kind: 'participants' | 'attendance' | 'feedback' | 'student-colleges', sessionId?: string) => {
     if (!selected) return;
     const id = selected.event.id;
-    const csv = await workspaceRequest<string>(`/${id}/report/${kind}${sessionId ? `?sessionId=${sessionId}` : ''}`);
-    if (!FileSystem.cacheDirectory || !(await Sharing.isAvailableAsync())) throw new Error('File sharing is unavailable on this device.');
-    const uri = `${FileSystem.cacheDirectory}zaproll-${kind}-${id}${sessionId ? `-${sessionId}` : ''}.csv`;
-    await FileSystem.writeAsStringAsync(uri, csv);
-    await Sharing.shareAsync(uri, { mimeType: 'text/csv' });
-  });
+    const run = (format: 'xlsx' | 'pdf') => perform(async () => {
+      const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
+      await exportWorkspaceReport(id, kind, format, sessionId);
+    });
+    Alert.alert('Export Format', 'Choose a file format to export.', [
+      { text: 'Excel (.xlsx)', onPress: () => void run('xlsx') },
+      { text: 'PDF (.pdf)', onPress: () => void run('pdf') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
 
   const capacityValues = (caps: Record<string, number>) => Object.fromEntries(Object.entries(caps).map(([id, value]) => [`cap-${id}`, String(value)]));
   const editSession = (day: string, session?: Session) => {
@@ -687,6 +1240,11 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     selected?.event.event_date, ...addedDays,
     ...(selected?.sessions.map(session => localDateTime(session.starts_at, 'Asia/Manila').slice(0, 10)) ?? []),
   ].filter((day): day is string => !!day))].sort();
+  const formatSessionDayBadge = (day: string) => {
+    const dayIndex = sessionDays.indexOf(day);
+    const formatted = dayLabel(day);
+    return dayIndex >= 0 ? `Day ${dayIndex + 1} · ${formatted}` : formatted;
+  };
   const nextDay = new Date((sessionDays.at(-1) || calendarDay(new Date())) + 'T12:00:00');
   nextDay.setDate(nextDay.getDate() + 1);
   const initialDate = datePicker?.key === 'add-day' ? nextDay : pickedValue
@@ -736,6 +1294,15 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const toggleWalkin = (open: boolean) => perform(async () => {
     const saved = await workspaceRequest<{ id: string; walkin_open: boolean }>(`/${event.id}/actions/walkin-status`, { open });
     setSelected(workspace => workspace && ({ ...workspace, event: { ...workspace.event, walkin_open: saved.walkin_open } }));
+  });
+  const toggleFeedback = (sessionId: string, open: boolean) => perform(async () => {
+    const saved = await workspaceRequest<{ id: string; feedback_open: boolean }>(`/${event.id}/actions/feedback-status`, {
+      session_id: sessionId, open,
+    });
+    setSelected(workspace => workspace && ({
+      ...workspace,
+      sessions: workspace.sessions.map(item => item.id === saved.id ? { ...item, feedback_open: saved.feedback_open } : item),
+    }));
   });
   const enableRegistrationCategories = () => perform(async () => {
     const saved = await workspaceRequest<SettingsEvent>(`/${event.id}/actions/enable-registration-categories`, {});
@@ -1157,7 +1724,11 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                       </View>
                     </View>}
                     <View style={registration.sessionActionBar}>
-                      {editable && <FormLink label="Attendance form" value={session.attendance_url} qr={session.attendance_qr_url} onPress={url => showQr(url, session.title, 'session-attendance')} />}
+                      {editable && <FormLink label="Attendance form" value={session.attendance_url} qr={session.attendance_qr_url} onPress={url => {
+                        const day = sessionDay(session);
+                        const dayIdx = sessionDays.indexOf(day);
+                        showQr(url, session.title, 'session-attendance', formatSessionDayBadge(day), dayIdx >= 0 ? dayIdx + 1 : undefined);
+                      }} />}
                       {!isSetup && editable && selected.google_forms_registration_url &&
                         <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Staff check-in for ${session.title}`}
                           style={[registration.staffPill, (busy || !attendanceOpen || selected.event.lifecycle !== 'active') && registration.inactive]}
@@ -1168,7 +1739,7 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                         </TouchableOpacity>}
                       {!isSetup && (
                         <TouchableOpacity style={registration.ghostPill} accessibilityRole="button" accessibilityLabel={`View roster for ${session.title}`} disabled={busy}
-                          onPress={() => { setParticipantQuery(''); void loadParticipants(undefined, undefined, session.id); }}>
+                          onPress={() => void loadParticipants(undefined, undefined, session.id)}>
                           <Users size={14} color={palette.blue.ink} />
                           <Text style={[registration.ghostPillText, { color: palette.blue.ink }]}>Roster</Text>
                         </TouchableOpacity>
@@ -1227,6 +1798,14 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                   onPress={url => showQr(url, `${selected.event.name} Walk-in Check-in`, 'walkin')} />
               </View>
             )}
+            {editable && (
+              <View style={{ marginTop: 8 }}>
+                <Action title="Design Walk-in Form" disabled={busy}
+                  onPress={() => navigation.navigate('EvaluationForm', {
+                    eventId: event.id, eventName: event.name, formType: 'walk-in',
+                  })} />
+              </View>
+            )}
           </Card>;
         })()}
         {!isSetup && editable && <Card collapsible tone={palette.amber}
@@ -1243,7 +1822,7 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           </View>
         </Card>}
         {!isSetup && <Card collapsible summary="Lookup & CSV export" tone={palette.amber} title="Attendance Records" icon={ClipboardCheck}>
-          <Action title="Help-desk participant lookup" disabled={busy} onPress={() => { setParticipantQuery(''); void loadParticipants(); }} />
+          <Action title="Help-desk participant lookup" disabled={busy} onPress={() => void loadParticipants()} />
           <ExportControl title="Export all attendance" disabled={busy} onPress={() => void share('attendance')} />
         </Card>}
       </>}
@@ -1284,6 +1863,7 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           {feedbackSessions.map(session => {
             const venueName = selected.venues.find(venue => venue.id === session.venue_id)?.name;
             const start = localDateTime(session.starts_at, 'Asia/Manila');
+            const feedbackOpen = session.feedback_open !== false;
             return <View key={session.id} style={setupStyles.session}>
               <View style={registration.line}>
                 <View style={registration.copy}>
@@ -1293,6 +1873,25 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                 {editable && <EditControl label={`Edit ${session.title} feedback link`} disabled={busy || !!editor} onPress={() => setEditor({ action: 'feedback', values: {
                   id: session.id, feedback_url: session.feedback_url || '',
                 } })} />}
+              </View>
+              <View style={registration.statusRow}>
+                <View style={registration.statusBadgeRow}>
+                  <View style={[registration.statusPill, feedbackOpen ? registration.statusPillOpen : registration.statusPillClosed]}>
+                    <Text style={[registration.statusPillText, feedbackOpen ? registration.open : registration.closed]}>
+                      {feedbackOpen ? 'Open' : 'Closed'}
+                    </Text>
+                  </View>
+                  <Text style={registration.detail}>
+                    {feedbackOpen ? 'Accepting evaluation responses' : 'Evaluation form closed'}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={`${session.title} evaluation form open`}
+                  disabled={busy || !editable || selected.event.lifecycle !== 'active'}
+                  value={feedbackOpen}
+                  onValueChange={value => void toggleFeedback(session.id, value)}
+                  trackColor={{ false: '#334155', true: palette.violet.edge }}
+                />
               </View>
               <View style={registration.sessionActionBar}>
                 <FormLink label="Optional feedback form" value={session.feedback_url} qr={editable ? session.feedback_qr_url : null} onPress={url => showQr(url, session.title + ' feedback', 'session-eval')} />
@@ -1616,245 +2215,29 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         </Modal>
       )}
 
-      {/* Focused Participant Records & Help-Desk Roster Sheet */}
-      {participants && (activeTab === 'pre-reg' || activeTab === 'event-day') && (() => {
-        const activeSessionFilter = selected?.sessions.find(s => s.id === participants.sessionId);
-        const getAttendanceState = (person: Person): 'checked' | 'partial' | 'pending' => {
-          const list = person.sessions ?? [];
-          if (activeSessionFilter) {
-            return list.some(s => s.id === activeSessionFilter.id && s.checked_in) ? 'checked' : 'pending';
-          }
-          const checkedCount = list.filter(s => s.checked_in).length;
-          if (checkedCount === 0) return 'pending';
-          if (list.length > 1 && checkedCount < list.length) return 'partial';
-          return 'checked';
-        };
-        const normalizedQuery = participantQuery.trim().toLowerCase();
-        const searchMatchedPeople = participants.people.filter(person => {
-          if (!normalizedQuery || participants.query?.toLowerCase() === normalizedQuery) return true;
-          const roleLabel = person.participant_category ?? selected?.roles.find(role => role.id === person.role_id)?.name ?? '';
-          return [person.full_name, person.email, person.student_number, roleLabel, person.participant_category_other]
-            .filter(Boolean)
-            .some(value => String(value).toLowerCase().includes(normalizedQuery));
-        });
-        const fullCheckedTotal = searchMatchedPeople.filter(p => getAttendanceState(p) === 'checked').length;
-        const partialTotal = searchMatchedPeople.filter(p => getAttendanceState(p) === 'partial').length;
-        const checkedInTotal = fullCheckedTotal + partialTotal;
-        const pendingTotal = searchMatchedPeople.length - checkedInTotal;
-        const filteredPeople = searchMatchedPeople.filter(person => {
-          const sourceNorm = (person.source || '').toLowerCase();
-          const state = getAttendanceState(person);
-          if (participantSource === 'checked-in' && state === 'pending') return false;
-          if (participantSource === 'pre-reg' && (state !== 'pending' || sourceNorm.includes('walk'))) return false;
-          if (participantSource === 'walk-in' && !sourceNorm.includes('walk')) return false;
-          return true;
-        });
-        const runServerSearch = () => {
-          void loadParticipants(undefined, participants.category, participants.sessionId, participantQuery);
-        };
-        const closeParticipants = () => {
-          setParticipants(null);
-          setParticipantQuery('');
-          setParticipantSource('all');
-          setShowParticipantSessions(false);
-          if (typeof navigation?.setParams === 'function') {
-            navigation.setParams({ showParticipants: false });
-          }
-        };
-        return (
-          <Modal visible transparent animationType="slide" onRequestClose={() => !busy && closeParticipants()}>
-            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={setupStyles.sheetBackdrop}>
-              <View style={[setupStyles.sheetContainer, { maxHeight: '92%' }]}>
-                <View style={setupStyles.sheetHeader}>
-                  <View style={registration.copy}>
-                    <Text accessibilityRole="header" style={setupStyles.sheetTitle}>
-                      {activeSessionFilter ? `${activeSessionFilter.title} roster` : 'Participant records'}
-                    </Text>
-                    <Text style={setupStyles.sheetSub}>
-                      {filteredPeople.length === participants.people.length
-                        ? `${participants.people.length.toLocaleString()} loaded`
-                        : `${filteredPeople.length.toLocaleString()} of ${participants.people.length.toLocaleString()} shown`}
-                    </Text>
-                  </View>
-                  <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={closeParticipants} style={setupStyles.sheetCloseBtn}>
-                    <Text style={setupStyles.sheetCloseText}>Back to event</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={setupStyles.sheetBody}>
-                  <View style={registration.searchBox}>
-                    <TextInput
-                      accessibilityLabel="Search participant records"
-                      placeholder="Search name, email, or student number"
-                      placeholderTextColor={palette.muted}
-                      value={participantQuery}
-                      onChangeText={setParticipantQuery}
-                      onSubmitEditing={runServerSearch}
-                      returnKeyType="search"
-                      style={registration.searchInput}
-                      autoCorrect={false}
-                    />
-                    {!!participantQuery && (
-                      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => {
-                        setParticipantQuery('');
-                        if (participants.query) void loadParticipants(undefined, participants.category, participants.sessionId, '');
-                      }} style={registration.clearSearch}>
-                        <Text style={registration.addText}>Clear</Text>
-                      </TouchableOpacity>
-                    )}
-                    <TouchableOpacity accessibilityRole="button" accessibilityLabel="Search server" disabled={busy}
-                      onPress={runServerSearch} style={registration.searchActionBtn}>
-                      <Text style={registration.searchActionText}>Search</Text>
-                    </TouchableOpacity>
-                  </View>
-                  {searchMatchedPeople.length > 0 && (
-                    <View style={registration.statusSummaryRow}>
-                      <View style={[registration.statusSummaryCard, { borderColor: '#134e4a' }]}>
-                        <Text style={registration.statusSummaryLabel}>
-                          {!activeSessionFilter && partialTotal > 0 ? 'All days' : 'Checked in'}
-                        </Text>
-                        <Text style={[registration.statusSummaryCount, { color: palette.emerald.ink }]}>
-                          {(!activeSessionFilter && partialTotal > 0 ? fullCheckedTotal : checkedInTotal).toLocaleString()}
-                        </Text>
-                      </View>
-                      {!activeSessionFilter && partialTotal > 0 && (
-                        <View style={[registration.statusSummaryCard, { borderColor: '#1e3a5f' }]}>
-                          <Text style={registration.statusSummaryLabel}>Partial</Text>
-                          <Text style={[registration.statusSummaryCount, { color: palette.blue.ink }]}>
-                            {partialTotal.toLocaleString()}
-                          </Text>
-                        </View>
-                      )}
-                      <View style={[registration.statusSummaryCard, { borderColor: '#452c0a' }]}>
-                        <Text style={registration.statusSummaryLabel}>Not checked in</Text>
-                        <Text style={[registration.statusSummaryCount, { color: palette.amber.ink }]}>
-                          {pendingTotal.toLocaleString()}
-                        </Text>
-                      </View>
-                    </View>
-                  )}
-                  <View accessibilityRole="tablist" style={registration.sourceChips}>
-                    {([
-                      { key: 'all', label: 'All' },
-                      { key: 'checked-in', label: 'Checked in' },
-                      { key: 'pre-reg', label: 'Pre-registered' },
-                      { key: 'walk-in', label: 'Walk-in' },
-                    ] as const).map(option => {
-                      const active = participantSource === option.key;
-                      const activeStyle = option.key === 'checked-in'
-                        ? registration.sourceChipCheckedActive
-                        : option.key === 'pre-reg'
-                          ? registration.sourceChipPendingActive
-                          : registration.sourceChipActive;
-                      const activeTextColor = option.key === 'checked-in'
-                        ? palette.emerald.ink
-                        : option.key === 'pre-reg'
-                          ? palette.amber.ink
-                          : palette.blue.ink;
-                      return <TouchableOpacity key={option.key} accessibilityRole="tab" accessibilityState={{ selected: active }}
-                        onPress={() => setParticipantSource(option.key)}
-                        style={[registration.sourceChip, active && activeStyle]}>
-                        <Text style={[registration.sourceChipText, active && { color: activeTextColor, fontWeight: '700' }]}>
-                          {option.label}
-                        </Text>
-                      </TouchableOpacity>;
-                    })}
-                  </View>
-                  {!!selected?.sessions.length && <>
-                    <Action title={activeSessionFilter ? `Session: ${activeSessionFilter.title}` : 'Filter by session'}
-                      expanded={showParticipantSessions}
-                      disabled={busy} onPress={() => setShowParticipantSessions(current => !current)} />
-                    {showParticipantSessions && [undefined, ...selected.sessions].filter(item => item?.id !== participants.sessionId).map(item =>
-                      <Action key={item?.id ?? 'all-sessions'}
-                        title={item ? item.title : 'All sessions'} disabled={busy}
-                        onPress={() => void loadParticipants(undefined, participants.category, item?.id, participantQuery)} />,
-                    )}
-                  </>}
-                  {!!participants.categories?.length && <>
-                    <Action title={participants.category
-                      ? participantCategoryLabel(participants.category, participants.categoryCounts) : 'Filter by category'}
-                      expanded={showParticipantCategories}
-                      disabled={busy} onPress={() => setShowParticipantCategories(current => !current)} />
-                    {showParticipantCategories && [undefined, ...participants.categories].filter(category => category !== participants.category).map(category =>
-                      <Action key={category ?? 'all'}
-                        title={category ? participantCategoryLabel(category, participants.categoryCounts) : 'All participant categories'} disabled={busy}
-                        onPress={() => void loadParticipants(undefined, category, participants.sessionId, participantQuery)} />,
-                    )}
-                  </>}
-                  {filteredPeople.map(person => {
-                    const categoryName = person.participant_category ?? selected?.roles.find(role => role.id === person.role_id)?.name;
-                    const isWalkIn = (person.source || '').toLowerCase().includes('walk');
-                    const sessionsList = person.sessions ?? [];
-                    const state = getAttendanceState(person);
-                    const checkedInCount = sessionsList.filter(s => s.checked_in).length;
-                    const statusLabel = state === 'checked'
-                      ? (!activeSessionFilter && sessionsList.length > 1
-                        ? `✓ Checked in (${checkedInCount}/${sessionsList.length})`
-                        : '✓ Checked in')
-                      : state === 'partial'
-                        ? `◐ ${checkedInCount}/${sessionsList.length} checked in`
-                        : (isWalkIn ? '○ Walk-in' : '○ Pre-registered');
-                    const badgeStyle = state === 'checked'
-                      ? registration.statusBadgeChecked
-                      : state === 'partial'
-                        ? registration.statusBadgePartial
-                        : registration.statusBadgePending;
-                    const badgeColor = state === 'checked'
-                      ? palette.emerald.ink
-                      : state === 'partial'
-                        ? palette.blue.ink
-                        : palette.amber.ink;
-                    const rowAccent = state === 'checked'
-                      ? registration.personRowChecked
-                      : state === 'partial'
-                        ? registration.personRowPartial
-                        : undefined;
-                    const sourceTag = isWalkIn ? 'Walk-in' : 'Pre-reg';
-                    return <View key={person.id} style={[registration.personRow, rowAccent]}>
-                      <View style={registration.personTop}>
-                        <Text style={registration.personName} numberOfLines={1}>{person.full_name}</Text>
-                        <View style={[registration.statusBadge, badgeStyle]}>
-                          <Text style={[registration.statusBadgeText, { color: badgeColor }]}>
-                            {statusLabel}
-                          </Text>
-                        </View>
-                      </View>
-                      {!!(person.student_number || person.email) && (
-                        <Text style={registration.personMeta} numberOfLines={1}>
-                          {[person.student_number, person.email].filter(Boolean).join(' · ')}
-                        </Text>
-                      )}
-                      <Text style={registration.personMeta} numberOfLines={2}>
-                        {[sourceTag, categoryName, person.participant_category_other].filter(Boolean).join(' · ')}
-                      </Text>
-                      {sessionsList.length > 0 && (
-                        <View style={registration.sessionBadges}>
-                          {sessionsList.map(session => {
-                            const dayPrefix = shortDayLabel(session.starts_at);
-                            const label = dayPrefix ? `${dayPrefix} · ${session.title}` : session.title;
-                            return (
-                              <View key={session.id} style={[registration.sessionBadge, session.checked_in && registration.sessionBadgeChecked]}>
-                                <Text style={[registration.sessionBadgeText, session.checked_in && registration.sessionBadgeCheckedText]} numberOfLines={1}>
-                                  {session.checked_in ? '✓ ' : '○ '}{label}
-                                </Text>
-                              </View>
-                            );
-                          })}
-                        </View>
-                      )}
-                    </View>;
-                  })}
-                  {!filteredPeople.length && <Text style={[registration.detail, { paddingVertical: 16 }]}>
-                    {participants.people.length ? 'No loaded participants match this filter.' : participants.query ? 'No participants match that search.' : participants.sessionId ? 'No registrations in this session.' : participants.category ? 'No registrations in this category.' : 'No registrations yet.'}
-                  </Text>}
-                  {participants.next && <Action title="Load more" disabled={busy}
-                    onPress={() => void loadParticipants(participants.next!, participants.category, participants.sessionId, participants.query)} />}
-                </ScrollView>
-              </View>
-            </KeyboardAvoidingView>
-          </Modal>
-        );
-      })()}
+      {/* Focused Participant Records & Help-Desk Roster Sheet (isolated + virtualized FlatList) */}
+      {participants && (activeTab === 'pre-reg' || activeTab === 'event-day') && (
+        <ParticipantRosterModal
+          participants={participants}
+          sessions={selected?.sessions ?? []}
+          roles={selected?.roles ?? []}
+          busy={busy}
+          onLoad={(after, category, sessionId, q) => void loadParticipants(after, category, sessionId, q)}
+          onExport={(format, sessionId, category) => {
+            if (!selected) return;
+            void perform(async () => {
+              const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
+              await exportWorkspaceReport(selected.event.id, 'participants', format, sessionId, category);
+            });
+          }}
+          onClose={() => {
+            setParticipants(null);
+            if (typeof navigation?.setParams === 'function') {
+              navigation.setParams({ showParticipants: false });
+            }
+          }}
+        />
+      )}
 
       {datePickerModal}
   </>;

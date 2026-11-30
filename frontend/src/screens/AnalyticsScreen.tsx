@@ -103,15 +103,24 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
       if (eventData.status === 'success' && activeEvent) {
         setEvent(activeEvent);
 
-        // 2. Fetch ALL registrations for this event to calculate breakdowns
-        const { data: regs, error: regError } = await supabase
-          .schema('legacy')
-          .from('registrations')
-          .select('*, quota:event_quotas(name)')
-          .eq('event_id', activeEvent.id);
-        
-        if (regError) throw regError;
-        setRegistrations(regs || []);
+        // 2. Fetch ALL registrations for this event in 1,000-row pages to avoid Supabase's default row cap
+        const pageSize = 1000;
+        const allRegs: any[] = [];
+        for (let from = 0; ; from += pageSize) {
+          const { data: page, error: regError } = await supabase
+            .schema('legacy')
+            .from('registrations')
+            .select('*, quota:event_quotas(name)')
+            .eq('event_id', activeEvent.id)
+            .order('id')
+            .range(from, from + pageSize - 1);
+
+          if (regError) throw regError;
+          if (!page || page.length === 0) break;
+          allRegs.push(...page);
+          if (page.length < pageSize) break;
+        }
+        setRegistrations(allRegs);
 
         // 3. Fetch Recent Scans (Join with registrations)
         const { data: scans, error: scanError } = await supabase

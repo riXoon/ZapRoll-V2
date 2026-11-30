@@ -64,7 +64,7 @@ const [{ data: roleRows }, { data: choices }, { data: schedule }] = await Promis
 2. **Participant categories:** Map `SUMMIT_CATEGORIES` to `roleRows`:
    - `Information Technology Student`, `Information Systems Student`, `Computer Science Student` → `Student` role (require `metadata.student_number` as a string and set `metadata.student_program` to the program name).
    - `CCS Faculty Member`, `Alumni`, `Other` → matching role by name (`Other` also requires `metadata.participant_category_other`; omit `student_number` for non-students).
-3. **Session choices:** Join `choices` (`session_id`, `day_number`, `sort_order`, `label`) with `schedule` and group by `day_number`. Require one choice for Day 1 and Day 2, and allow one optional choice for Day 3. Pass the chosen session UUIDs as `metadata.day_1_session_id`, `metadata.day_2_session_id`, and (if chosen) `metadata.day_3_session_id`.
+3. **Session choices:** Join `choices` (`session_id`, `day_number`, `sort_order`, `label`) with `schedule` and group by `day_number`. Require at least one session choice across Day 1 to Day 3 (each individual day is optional, so participants may attend Day 1 only or any subset of days). Pass the chosen session UUIDs as `metadata.day_1_session_id`, `metadata.day_2_session_id`, and/or `metadata.day_3_session_id`.
 
 ---
 
@@ -85,8 +85,8 @@ const { data, error } = await supabaseAdmin.rpc('submit_summit_custom_registrati
       student_number: '26-0042', // keep as string to preserve leading zeros
       year_and_section: 'BSCS 3A',
       contact_number: '09171234567',
-      day_1_session_id: day1SessionUuid,
-      day_2_session_id: day2SessionUuid,
+      ...(day1SessionUuid ? { day_1_session_id: day1SessionUuid } : {}),
+      ...(day2SessionUuid ? { day_2_session_id: day2SessionUuid } : {}),
       ...(day3SessionUuid ? { day_3_session_id: day3SessionUuid } : {}),
       // plus any custom question answers keyed by question.id
     },
@@ -94,7 +94,7 @@ const { data, error } = await supabaseAdmin.rpc('submit_summit_custom_registrati
 });
 ```
 
-- For **other (non-Summit) scheduled events**, call `supabaseAdmin.rpc('submit_scheduled_event', { p_event: eventId, p_action: 'pre-registration', p_session: null, p_data: { email, full_name, role_id, metadata } })`.
+- For **other (non-Summit) scheduled events**, load live per-session venue capacity via `supabaseAdmin.rpc('get_scheduled_prereg_availability', { p_event: eventId })` (or `GET /api/event-workspace/:eventId/config?form=pre-registration`), which returns `roles` (`registered_count`, `remaining_slots`, `full`) and `sessions` (`id`, `title`, `venue`, `startsAt`, `endsAt`, `capacity`, `reserved`, `remainingSeats`, `full`, `roleRemaining`). On submission, pass the participant's chosen session UUID(s) as `session_ids` (or `session_id` / `p_session`) to `supabaseAdmin.rpc('submit_scheduled_event', { p_event: eventId, p_action: 'pre-registration', p_session: null, p_data: { email, full_name, role_id, session_ids, metadata } })`. Each pre-registration atomically verifies role quota + per-session venue capacity & role caps and reserves seats in `event_session_registrations` (single-session events auto-reserve their sole session even if `session_ids` is omitted).
 - `data.created === true` (`201`): Participant created and chosen sessions reserved atomically in `event_session_registrations`.
 - `data.created === false` (`200`): Participant already registered; returns the existing `registration_id`.
 - **Error codes (`error.code`):**
