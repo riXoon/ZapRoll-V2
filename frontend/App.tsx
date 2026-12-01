@@ -1,21 +1,23 @@
 import { eventPalette as palette } from './src/components/eventPalette';
 import React from 'react';
 import "./global.css";
-import { DarkTheme, NavigationContainer } from '@react-navigation/native';
+import { DarkTheme, NavigationContainer, useNavigation } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { Alert, AppState, View, Platform, Text, ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
+import { Alert, AppState, View, Platform, Text, ActivityIndicator, ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Home, Settings, BarChart3, CalendarDays, ArrowRight, type LucideIcon } from 'lucide-react-native';
+import { Home, Settings, BarChart3, CalendarDays, ArrowRight, HelpCircle, type LucideIcon } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
 import { supabase } from './src/lib/supabase';
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
-import type { Session } from '@supabase/supabase-js';
+import type { Session, User } from '@supabase/supabase-js';
 import { Button } from './src/components/ui';
 import { BrandMark, EventBanner, eventLayout } from './src/components/eventLayout';
+import { AppTourProvider, useAppTour, type TourTabName } from './src/lib/appTour';
+import { AppTourOverlay } from './src/components/AppTourOverlay';
 
 import { EventSelectionProvider, useEventSelection } from './src/lib/eventSelection';
 import EventOverviewScreen from './src/screens/EventOverviewScreen';
@@ -38,10 +40,49 @@ const tabIcon = (Icon: LucideIcon) => ({ color, focused }: { color: string; focu
   </View>
 );
 
-function MainTabs({ userId }: { userId: string }) {
+function AppTourHost({ user }: { user: User }) {
+  const { visible, startTour, closeTour } = useAppTour();
+  const navigation = useNavigation<any>();
+  const { bottom } = useSafeAreaInsets();
+  const userName = typeof user.user_metadata?.full_name === 'string' ? user.user_metadata.full_name : undefined;
+
+  const handleNavigateTab = React.useCallback(
+    (tab: TourTabName, params?: Record<string, unknown>) => {
+      navigation.navigate('MainApp', { screen: tab, params });
+    },
+    [navigation],
+  );
+
+  return (
+    <>
+      {!visible && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open app tour"
+          onPress={startTour}
+          style={[appStyles.tourFab, { bottom: 72 + Math.max(bottom, 8) }]}
+          activeOpacity={0.85}
+        >
+          <HelpCircle size={16} color={palette.blue.ink} />
+          <Text style={appStyles.tourFabText}>Tour</Text>
+        </TouchableOpacity>
+      )}
+      <AppTourOverlay
+        visible={visible}
+        userName={userName}
+        onNavigateTab={handleNavigateTab}
+        onClose={closeTour}
+      />
+    </>
+  );
+}
+
+function MainTabs({ user }: { user: User }) {
   const { bottom, left, right } = useSafeAreaInsets();
   return (
-    <EventSelectionProvider key={userId} userId={userId}>
+    <AppTourProvider key={user.id} user={user}>
+    <EventSelectionProvider key={user.id} userId={user.id}>
+    <View style={{ flex: 1 }}>
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
@@ -91,7 +132,10 @@ function MainTabs({ userId }: { userId: string }) {
         }}
       />
     </Tab.Navigator>
+    <AppTourHost user={user} />
+    </View>
     </EventSelectionProvider>
+    </AppTourProvider>
   );
 }
 
@@ -109,6 +153,7 @@ function ChooseEvent({ navigation, title, description, showSignOut }: {
   navigation: { navigate: (route: string) => void }; title: string; description: string; showSignOut?: boolean;
 }) {
   const { top } = useSafeAreaInsets();
+  const { startTour } = useAppTour();
   return <ScrollView style={appStyles.container} contentContainerStyle={[eventLayout.frame, appStyles.chooseContent, { paddingTop: top + 14 }]}>
     <BrandMark />
     <EventBanner>
@@ -117,6 +162,9 @@ function ChooseEvent({ navigation, title, description, showSignOut }: {
       <Text style={eventLayout.body}>{description}</Text>
       <Button title="Open Events" icon={<ArrowRight size={18} color={palette.text} />} onPress={() => navigation.navigate('Events')} />
     </EventBanner>
+    {showSignOut && (
+      <Button title="Take App Tour" variant="secondary" icon={<HelpCircle size={18} color={palette.blue.ink} />} onPress={startTour} />
+    )}
     {showSignOut && (
       <Button title="Sign out" variant="secondary" onPress={() => Alert.alert('Sign out?', undefined, [
         { text: 'Cancel', style: 'cancel' },
@@ -200,7 +248,7 @@ export default function App() {
         {session ? (
           // Authenticated Stack
           <>
-            <Stack.Screen name="MainApp">{() => <MainTabs userId={session.user.id} />}</Stack.Screen>
+            <Stack.Screen name="MainApp">{() => <MainTabs user={session.user} />}</Stack.Screen>
             <Stack.Screen name="EventRules" getComponent={() => require('./src/screens/EventRulesScreen').default} />
             <Stack.Screen name="RegWindow" getComponent={() => require('./src/screens/RegWindowScreen').default} />
             <Stack.Screen name="QRGenerator" getComponent={() => require('./src/screens/QRGeneratorScreen').default} />
@@ -220,6 +268,7 @@ export default function App() {
             <Stack.Screen name="EvaluationComments" getComponent={() => require('./src/screens/EvaluationCommentsScreen').default} />
             <Stack.Screen name="PosterWhitelist" getComponent={() => require('./src/screens/PosterWhitelistScreen').default} />
             <Stack.Screen name="ScheduledAnalyticsDetail" getComponent={() => require('./src/screens/ScheduledAnalyticsDetailScreen').default} />
+            <Stack.Screen name="ScheduledFeedbackAnalytics" getComponent={() => require('./src/screens/ScheduledFeedbackAnalyticsScreen').default} />
             <Stack.Screen name="SessionEditor" getComponent={() => require('./src/screens/SessionEditorScreen').default} />
           </>
         ) : (
@@ -240,4 +289,28 @@ const appStyles = StyleSheet.create({
   chooseContent: { gap: 16, paddingBottom: 24 },
   tabIcon: { width: 48, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
   activeTabIcon: { backgroundColor: palette.blue.surface },
+  tourFab: {
+    position: 'absolute',
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.blue.edge,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    elevation: 6,
+    zIndex: 50,
+  },
+  tourFabText: {
+    color: palette.blue.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
 });

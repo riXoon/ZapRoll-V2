@@ -17,7 +17,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('../../lib/eventWorkspace', () => ({ workspaceRequest: jest.fn() }));
 jest.mock('../../lib/supabase', () => ({ supabase: { auth: { signOut: jest.fn() } } }));
 jest.mock('lucide-react-native', () => Object.fromEntries(
-  ['ArrowRight', 'BarChart3', 'CalendarDays', 'ChevronRight', 'ClipboardCheck', 'Download', 'LogOut', 'SlidersHorizontal', 'Star', 'UserPlus', 'Users', 'X']
+  ['ArrowRight', 'BarChart3', 'CalendarDays', 'ChevronRight', 'ClipboardCheck', 'Download', 'HelpCircle', 'LogOut', 'SlidersHorizontal', 'Star', 'UserPlus', 'Users', 'X']
     .map(name => [name, () => null]),
 ));
 

@@ -22,6 +22,7 @@ import { supabase } from '../lib/supabase';
 import { API_URL } from '../config/api';
 import { scale, verticalScale, moderateScale } from '../utils/responsive';
 import { BrandMark, EventBanner, eventLayout } from '../components/eventLayout';
+import { TourTarget } from '../lib/appTour';
 import { eventPalette as palette } from '../components/eventPalette';
 
 const SkeletonItem = ({ width, height, borderRadius = 8, style }: any) => {
@@ -344,7 +345,7 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
             <LogOut color={palette.secondary} size={19} />
           </TouchableOpacity>
         </View>
-        <View style={styles.bannerSpacing}>
+        <TourTarget id="home-banner" style={styles.bannerSpacing}>
           <EventBanner>
             <CalendarDays size={20} color={palette.blue.ink} />
             <Text accessibilityRole="header" style={eventLayout.title}>{selectedEvent?.name ?? events[0]?.name ?? 'Event overview'}</Text>
@@ -362,7 +363,7 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
               <ChevronRight color={palette.blue.ink} size={16} />
             </TouchableOpacity>}
           </EventBanner>
-        </View>
+        </TourTarget>
 
         {loading && events.length === 0 ? (
           <Animated.View entering={FadeInDown.delay(100)}>
@@ -376,6 +377,7 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
         ) : (
           <>
             {/* Quick Stats Grid */}
+            <TourTarget id="home-totals">
             <View style={styles.statsHeaderRow}>
               <Text accessibilityRole="header" style={eventLayout.sectionTitle}>Event totals</Text>
               {updatedAt && (
@@ -411,9 +413,10 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
                 </View>
               </View>
             </Animated.View>
+            </TourTarget>
 
         {/* Quick Access Menu */}
-        <View style={styles.menuSection}>
+        <TourTarget id="home-tools" style={styles.menuSection}>
           <Text accessibilityRole="header" style={[eventLayout.sectionTitle, styles.statsTitle]}>Event tools</Text>
           <View style={styles.menuGrid}>
             <TouchableOpacity
@@ -439,7 +442,7 @@ const HomeScreen = ({ navigation, selectedEvent }: any) => {
             </TouchableOpacity>
 
           </View>
-        </View>
+        </TourTarget>
 
         {/* Analytics Overview Section */}
         <Animated.View entering={FadeInDown.delay(200)} style={styles.analyticsSection}>

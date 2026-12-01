@@ -1118,3 +1118,14 @@ test('pre-registration config and form expose per-session venue availability and
     manualOpen = false;
   }
 });
+
+test('feedback-analytics returns session templates and feedback responses for scheduled events', async () => {
+  const res = await fetch(`${base}/${eventId}/feedback-analytics`, {
+    headers: { Authorization: 'Bearer admin' },
+  });
+  assert.equal(res.status, 200);
+  const { data } = await res.json();
+  assert.equal(data.event.id, eventId);
+  assert.ok(Array.isArray(data.sessions));
+  assert.ok(Array.isArray(data.responses));
+});

@@ -3,9 +3,10 @@ import React, { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useFocusEffect, type NavigationProp, type ParamListBase } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowRight, BarChart3, CalendarDays, ChevronRight, ClipboardCheck, Download, LogOut, SlidersHorizontal, Star, UserPlus, Users, X, type LucideIcon } from 'lucide-react-native';
+import { ArrowRight, BarChart3, CalendarDays, ChevronRight, ClipboardCheck, Download, HelpCircle, LogOut, SlidersHorizontal, Star, UserPlus, Users, X, type LucideIcon } from 'lucide-react-native';
 import { BrandMark, EventBanner, eventLayout, touchHitSlop } from '../components/eventLayout';
 import { supabase } from '../lib/supabase';
+import { TourTarget, useAppTour } from '../lib/appTour';
 import { getCachedWorkspace, workspaceRequest, type ScheduledDashboard } from '../lib/eventWorkspace';
 import type { SelectedEvent } from '../lib/eventSelection';
 
@@ -159,6 +160,9 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
   const changeEvent = () => navigation.navigate('Events');
   const openDetail = (section: 'sessions' | 'venues' | 'roles' | 'exports', params?: { venue?: string | null; statusFilter?: 'all' | 'busy' | 'full' | 'low' }) =>
     navigation.navigate('ScheduledAnalyticsDetail', { event, section, ...params });
+  const openFeedbackAnalytics = () =>
+    navigation.navigate('ScheduledFeedbackAnalytics', { event });
+  const { startTour } = useAppTour();
   const stackTiles = width < 340 || fontScale > 1.45;
   const wideTiles = width >= 680 && fontScale <= 1.15;
   const home = mode === 'home';
@@ -282,17 +286,25 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
             </Text>
           </View>
         )}
-        {home ? <TouchableOpacity accessibilityRole="button" accessibilityLabel="Sign out"
-          style={eventLayout.iconButton} onPress={signOut}>
-          <LogOut size={19} color={palette.secondary} />
-        </TouchableOpacity> : (
+        {home ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="App tour"
+              style={eventLayout.iconButton} onPress={startTour}>
+              <HelpCircle size={19} color={palette.blue.ink} />
+            </TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Sign out"
+              style={eventLayout.iconButton} onPress={signOut}>
+              <LogOut size={19} color={palette.secondary} />
+            </TouchableOpacity>
+          </View>
+        ) : (
           <TouchableOpacity accessibilityRole="button" style={styles.changePill} onPress={changeEvent}>
             <Text style={styles.heroLink}>Switch</Text><ChevronRight size={15} color={palette.blue.ink} />
           </TouchableOpacity>
         )}
       </View>
 
-      {home && <EventBanner>
+      {home && <TourTarget id="home-banner"><EventBanner>
         <View style={styles.eventMeta}>
           <View style={styles.date}>
             <CalendarDays size={16} color={palette.blue.ink} />
@@ -310,9 +322,10 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
         <TouchableOpacity accessibilityRole="button" style={[styles.changeEvent, styles.bannerLink]} onPress={changeEvent}>
           <Text style={styles.heroLink}>Change event</Text><ChevronRight size={16} color={palette.blue.ink} />
         </TouchableOpacity>
-      </EventBanner>}
+      </EventBanner></TourTarget>}
 
       {!home && (
+        <TourTarget id="analytics-tabs">
         <View accessibilityRole="tablist" accessibilityLabel="Analytics views" style={styles.segmentBar}>
           {([
             { key: 'overview', label: 'Overview' },
@@ -334,9 +347,11 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
             );
           })}
         </View>
+        </TourTarget>
       )}
 
       {!!dashboard && !home && analyticsTab === 'overview' && (
+        <TourTarget id="analytics-funnel">
         <View style={styles.funnelCard}>
           <View style={styles.funnelCell}>
             <Text style={styles.funnelValue}>{dashboard.participants.toLocaleString()}</Text>
@@ -353,9 +368,11 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
             <Text style={styles.funnelLabel}>Seat fill</Text>
           </View>
         </View>
+        </TourTarget>
       )}
 
       {(home || analyticsTab === 'overview') && (
+        <TourTarget id={home ? 'home-totals' : 'analytics-totals'}>
         <Section title="Event totals" right={updatedLabel ? <Text style={styles.updatedText}>{updatedLabel}</Text> : undefined}>
           {loading && !dashboard && <ActivityIndicator accessibilityLabel="Loading event totals" color="#a9caff" />}
           {!!error && <View style={styles.errorBox}>
@@ -376,9 +393,11 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
             })}
           </View>}
         </Section>
+        </TourTarget>
       )}
 
       {home && <>
+        <TourTarget id="home-tools">
         <Section title="Event tools">
           <View style={styles.menuGrid}>
             {!archived && (
@@ -407,6 +426,7 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
             </TouchableOpacity>
           </View>
         </Section>
+        </TourTarget>
 
         {!!dashboard && !archived && (
           <Section
@@ -439,7 +459,7 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
                 {dashboard.attendance > 0 ? ` · ${feedbackPct}% of check-ins` : ' collected'}
               </Text>
             </View>
-            <TouchableOpacity accessibilityRole="button" onPress={() => showSettings('post-event')} style={styles.evalGoBtn}>
+            <TouchableOpacity accessibilityRole="button" onPress={openFeedbackAnalytics} style={styles.evalGoBtn}>
               <Text style={styles.evalGoText}>Open</Text>
               <ChevronRight color="#fff" size={16} />
             </TouchableOpacity>
@@ -515,6 +535,7 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
         )}
 
         {/* Synergy-style Violet Feedback Insights Card */}
+        <TourTarget id="analytics-feedback">
         <View style={styles.evaluationCard}>
           <View style={styles.evalIconContainer}>
             <Star color={palette.violet.ink} size={20} />
@@ -523,14 +544,15 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
             <Text style={styles.evalTitle}>Feedback insights</Text>
             <Text style={styles.evalSub}>
               {dashboard.feedback.toLocaleString()} {dashboard.feedback === 1 ? 'response' : 'responses'}
-              {dashboard.attendance > 0 ? ` · ${feedbackPct}% response rate` : ' · Exports & summaries'}
+              {dashboard.attendance > 0 ? ` · ${feedbackPct}% response rate` : ' · Charts & responses'}
             </Text>
           </View>
-          <TouchableOpacity accessibilityRole="button" onPress={() => setAnalyticsTab('reports')} style={styles.evalGoBtn}>
+          <TouchableOpacity accessibilityRole="button" onPress={openFeedbackAnalytics} style={styles.evalGoBtn}>
             <Text style={styles.evalGoText}>Open</Text>
             <ChevronRight color="#fff" size={16} />
           </TouchableOpacity>
         </View>
+        </TourTarget>
 
         {/* Synergy-style Recent Check-ins Preview */}
         {dashboard.recent.length > 0 && (
@@ -593,6 +615,17 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
                 <Text style={styles.linkTitle}>Audience &amp; roles</Text>
                 <Text style={styles.hubSub}>
                   {dashboard.roles.length} {dashboard.roles.length === 1 ? 'role' : 'roles'} · {preRegPct}% pre-reg
+                </Text>
+              </View>
+              <ChevronRight size={17} color={palette.muted} />
+            </TouchableOpacity>
+
+            <TouchableOpacity accessibilityRole="button" onPress={openFeedbackAnalytics} style={[styles.hubRow, styles.hubDivider]}>
+              <View style={[styles.iconTile, { backgroundColor: palette.violet.surface }]}><Star size={18} color={palette.violet.ink} /></View>
+              <View style={styles.grow}>
+                <Text style={styles.linkTitle}>Feedback responses</Text>
+                <Text style={styles.hubSub}>
+                  {dashboard.feedback.toLocaleString()} {dashboard.feedback === 1 ? 'response' : 'responses'} · Rating &amp; Likert charts
                 </Text>
               </View>
               <ChevronRight size={17} color={palette.muted} />

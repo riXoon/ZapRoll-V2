@@ -3,6 +3,7 @@ import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Modal, ActivityIn
 import { eventLayout } from '../components/eventLayout';
 import { eventPalette as palette } from '../components/eventPalette';
 import { FeedbackModal } from '../components/FeedbackModal';
+import { TourTarget } from '../lib/appTour';
 import { 
   BarChart3, 
   TrendingUp, 
@@ -334,6 +335,7 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
         ) : (
           <>
             {/* Overall Turnout Funnel Strip */}
+            <TourTarget id="analytics-funnel">
             <View style={styles.funnelCard}>
               <View style={styles.funnelCell}>
                 <Text style={styles.funnelValue}>{totalRegistered.toLocaleString()}</Text>
@@ -350,8 +352,10 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
                 <Text style={styles.funnelLabel}>Turnout</Text>
               </View>
             </View>
+            </TourTarget>
 
             {/* Category Switcher */}
+        <TourTarget id="analytics-tabs">
         <View accessibilityRole="tablist" style={styles.categoryBar}>
           <TouchableOpacity 
             accessibilityRole="tab" accessibilityState={{ selected: activeCategory === 'Student' }}
@@ -370,6 +374,7 @@ const AnalyticsScreen = ({ navigation, selectedEvent }: any) => {
             <Text style={[styles.catTabText, activeCategory === 'Employee' && styles.activeCatTabText, isSmallScreen && { fontSize: 12 }]}>Employees</Text>
           </TouchableOpacity>
         </View>
+        </TourTarget>
 
         {/* Sub-Filters Chips */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>

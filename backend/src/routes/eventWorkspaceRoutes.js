@@ -1055,6 +1055,56 @@ router.get('/:id/dashboard', async (req, res) => {
   } });
 });
 
+router.get('/:id/feedback-analytics', async (req, res) => {
+  const event = await eventById(req.params.id, 'id,name,event_mode,timezone');
+  if (event.event_mode !== 'scheduled') fail(409, 'Use the historical analytics for this event.');
+  const id = event.id;
+  const [sessions, roles, feedbackRows, participants] = await Promise.all([
+    result(db.from('event_schedule')
+      .select('id,title,starts_at,venue:event_venues(name),feedback_template')
+      .eq('event_id', id)
+      .order('starts_at')),
+    result(db.from('event_roles').select('id,name').eq('event_id', id)),
+    readEventRows('event_session_feedback', 'id,participant_id,session_id,submitted_at,answers', id),
+    readEventRows('event_participants', 'id,full_name,email,role_id', id),
+  ]);
+  const roleById = new Map(roles.map(role => [role.id, role.name]));
+  const personById = new Map(participants.map(person => [person.id, person]));
+  const countsBySession = new Map();
+  for (const row of feedbackRows) {
+    countsBySession.set(row.session_id, (countsBySession.get(row.session_id) || 0) + 1);
+  }
+  const responses = feedbackRows
+    .map(row => {
+      const person = personById.get(row.participant_id);
+      return {
+        id: row.id,
+        sessionId: row.session_id,
+        submittedAt: row.submitted_at,
+        fullName: person?.full_name || 'Anonymous',
+        email: person?.email || '',
+        role: person ? (roleById.get(person.role_id) || 'Participant') : 'Participant',
+        answers: row.answers && typeof row.answers === 'object' ? row.answers : {},
+      };
+    })
+    .sort((a, b) => Date.parse(b.submittedAt || '') - Date.parse(a.submittedAt || ''));
+
+  res.json({
+    data: {
+      event: { id: event.id, name: event.name, timezone: event.timezone },
+      sessions: sessions.map(session => ({
+        id: session.id,
+        title: session.title,
+        startsAt: session.starts_at,
+        venue: session.venue?.name || '',
+        feedbackTemplate: session.feedback_template || null,
+        responseCount: countsBySession.get(session.id) || 0,
+      })),
+      responses,
+    },
+  });
+});
+
 router.post('/:id/actions/:action', async (req, res) => {
   const { id, action } = req.params;
   if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'feedback-status', 'pre-reg-status', 'attendance-status', 'walkin-status', 'enable-registration-categories'].includes(action)) fail(404, 'Unknown event action.');

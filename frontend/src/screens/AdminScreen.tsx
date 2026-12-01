@@ -53,6 +53,7 @@ import DateTimePickerModal from "react-native-modal-datetime-picker";
 import { supabase } from '../lib/supabase';
 import { API_URL } from '../config/api';
 import { FeedbackModal } from '../components/FeedbackModal';
+import { TourTarget } from '../lib/appTour';
 import { styles } from '../components/eventSettingsStyles';
 import { SettingsHeading } from '../components/SettingsHeading';
 import { eventLayout } from '../components/eventLayout';
@@ -791,7 +792,7 @@ const handleTogglePreRegStatus = async (newValue: boolean) => {
       </View>}
 
       {/* Tab Switcher */}
-      <View style={[eventLayout.frame, workspaceHeader.tabsFrame]}>
+      <TourTarget id="settings-tabs" style={[eventLayout.frame, workspaceHeader.tabsFrame]}>
       {scheduled ? <View accessibilityRole="tablist" style={workspaceHeader.tabs}>
         {scheduledTabs.map(({ key, label, tone, icon: Icon }) => {
           const selected = activeTab === key;
@@ -828,8 +829,9 @@ const handleTogglePreRegStatus = async (newValue: boolean) => {
           <Text style={[styles.tabText, activeTab === 'post-event' && styles.activeTabText, isSmallScreen && { fontSize: 11 }]}>Post-Event</Text>
         </TouchableOpacity>
       </View>}
-      </View>
+      </TourTarget>
 
+      <TourTarget id="settings-content" style={{ flex: 1 }}>
       <ScrollView 
         ref={settingsScroll}
         keyboardShouldPersistTaps="handled"
@@ -2017,6 +2019,7 @@ const handleTogglePreRegStatus = async (newValue: boolean) => {
           </>
         )}
       </ScrollView>
+      </TourTarget>
 
       <FeedbackModal
         visible={feedbackVisible}

@@ -6,6 +6,7 @@ import { ArrowLeft } from 'lucide-react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
+import { markAppTourPendingForEmail } from '../lib/appTour';
 import { scale, verticalScale, moderateScale } from '../utils/responsive';
 import { BrandMark, eventLayout } from '../components/eventLayout';
 import { eventPalette as palette } from '../components/eventPalette';
@@ -132,6 +133,7 @@ const RegisterScreen = ({ navigation }: any) => {
         data: {
           full_name: name,
           organization: organization,
+          app_tour_pending: true,
         },
       },
     });
@@ -140,6 +142,7 @@ const RegisterScreen = ({ navigation }: any) => {
       showAlert('Registration Error', error.message, 'error');
       setLoading(false);
     } else {
+      await markAppTourPendingForEmail(email);
       setLoading(false);
       showAlert('Success', 'Account created successfully! Please sign in.', 'success', () => {
         navigation.navigate('Login');

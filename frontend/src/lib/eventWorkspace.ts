@@ -139,6 +139,31 @@ export type ScheduledDashboard = {
   recent: { id: string; name: string; role: string; checkedInAt: string }[];
 };
 
+export type ScheduledFeedbackSession = {
+  id: string;
+  title: string;
+  startsAt: string;
+  venue: string;
+  feedbackTemplate: { title?: string; questions?: any[] } | null;
+  responseCount: number;
+};
+
+export type ScheduledFeedbackResponse = {
+  id: string;
+  sessionId: string;
+  submittedAt: string;
+  fullName: string;
+  email: string;
+  role: string;
+  answers: Record<string, any>;
+};
+
+export type ScheduledFeedbackAnalytics = {
+  event: { id: string; name: string; timezone: string };
+  sessions: ScheduledFeedbackSession[];
+  responses: ScheduledFeedbackResponse[];
+};
+
 export type WorkspaceReportKind = 'participants' | 'attendance' | 'feedback' | 'student-colleges';
 export type WorkspaceExportFormat = 'xlsx' | 'pdf';
 

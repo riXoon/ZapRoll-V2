@@ -8,6 +8,7 @@ import { Calendar, Check, ChevronRight, Plus, Search } from 'lucide-react-native
 import { Button, Input } from '../components/ui';
 import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
 import { type SelectedEvent, useEventSelection } from '../lib/eventSelection';
+import { TourTarget } from '../lib/appTour';
 import { styles } from '../components/eventSettingsStyles';
 import { eventLayout } from '../components/eventLayout';
 
@@ -87,10 +88,14 @@ export default function EventWorkspaceScreen({ navigation }: any) {
         <View style={ui.copy}>
           <Text accessibilityRole="header" style={eventLayout.title}>Events</Text>
         </View>
-        {!draft && <TouchableOpacity accessibilityRole="button" onPress={() => { setError(''); setDraft({ id: newEventRequestId(), name: '', date: null }); }}
-          style={ui.newEvent}>
-          <Plus size={17} color="#fff" /><Text style={ui.newEventText}>New Event</Text>
-        </TouchableOpacity>}
+        {!draft && (
+          <TourTarget id="events-create" style={ui.newEventWrap}>
+            <TouchableOpacity accessibilityRole="button" onPress={() => { setError(''); setDraft({ id: newEventRequestId(), name: '', date: null }); }}
+              style={ui.newEvent}>
+              <Plus size={17} color="#fff" /><Text style={ui.newEventText} numberOfLines={1}>New Event</Text>
+            </TouchableOpacity>
+          </TourTarget>
+        )}
       </View>
       {draft ? <View style={[styles.card, ui.form]}>
         <Text accessibilityRole="header" style={[styles.cardTitle, ui.formTitle]}>New Event</Text>
@@ -132,7 +137,7 @@ export default function EventWorkspaceScreen({ navigation }: any) {
               <Button title="Try again" variant="secondary" onPress={refresh} />
             </View>}
         {loading && !events.length ? <ActivityIndicator accessibilityLabel="Loading events" style={ui.empty} color="#60a5fa" /> :
-          (visibleEvents.length > 0 || !listError) && <View style={[styles.card, ui.list]}>
+          (visibleEvents.length > 0 || !listError) && <TourTarget id="events-list"><View style={[styles.card, ui.list]}>
             {visibleEvents.length ? visibleEvents.map((event, index) => {
               const date = new Date((event.event_date || '').slice(0, 10) + 'T12:00:00');
               const hasDate = Number.isFinite(date.getTime());
@@ -162,7 +167,7 @@ export default function EventWorkspaceScreen({ navigation }: any) {
               <View style={ui.emptyIcon}><Calendar size={22} color={palette.blue.ink} /></View>
               <Text style={styles.menuItemTitle}>{search && matchingEvents.length ? 'No events match your search.' : archived ? 'No archived events.' : 'No current events.'}</Text>
             </View>}
-          </View>}
+          </View></TourTarget>}
       </>}
     </ScrollView>
     <DateTimePickerModal isVisible={datePicker} mode="date" date={draft?.date ?? new Date()}
@@ -174,7 +179,8 @@ export default function EventWorkspaceScreen({ navigation }: any) {
 const ui = StyleSheet.create({
   page: { paddingBottom: 28 },
   header: { flexDirection: 'row', alignItems: 'center', paddingTop: 14, paddingBottom: 22, gap: 12 },
-  newEvent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 48, gap: 6, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12, backgroundColor: palette.primary, maxWidth: '54%' },
+  newEventWrap: { flexShrink: 0, maxWidth: '56%' },
+  newEvent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 48, gap: 6, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12, backgroundColor: palette.primary },
   newEventText: { color: palette.text, flexShrink: 1, fontWeight: '700', fontSize: 14 },
   copy: { flex: 1, minWidth: 0, gap: 4 },
   secondary: { color: '#a5b4c8', fontSize: 14 },
