@@ -29,7 +29,7 @@ jest.mock('react-native-modal-datetime-picker', () => {
 });
 jest.mock('expo-sharing', () => ({}));
 jest.mock('lucide-react-native', () => Object.fromEntries(
-  ['Calendar', 'ChevronRight', 'Clock', 'LayoutDashboard', 'Users', 'Plus', 'Star', 'ClipboardCheck', 'Save', 'QrCode', 'MapPin', 'Pencil', 'Download', 'SlidersHorizontal', 'X']
+  ['Calendar', 'ChevronRight', 'Clock', 'LayoutDashboard', 'Users', 'Plus', 'Star', 'ClipboardCheck', 'Save', 'QrCode', 'MapPin', 'Pencil', 'Download', 'SlidersHorizontal', 'X', 'FileSpreadsheet', 'FileText']
     .map(name => [name, () => null]),
 ));
 jest.mock('expo-file-system/legacy', () => ({}));
@@ -541,19 +541,12 @@ test('Feedback tab exports per-session feedback as Excel or PDF using sessionId 
     starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', feedback_url: 'https://forms.example/eval' };
   const request = jest.mocked(workspaceRequest);
   request.mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [session] });
-  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
 
   render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="post-event" />);
   fireEvent.press(await screen.findByRole('button', { name: 'Export feedback for Opening Morning' }));
-  await waitFor(() => expect(alertSpy).toHaveBeenCalledWith(
-    'Export Format',
-    'Choose a file format to export.',
-    expect.arrayContaining([
-      expect.objectContaining({ text: 'Excel (.xlsx)' }),
-      expect.objectContaining({ text: 'PDF (.pdf)' }),
-    ]),
-  ));
-  alertSpy.mockRestore();
+  expect(await screen.findByText('Export Feedback Report')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Excel (.xlsx)' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'PDF (.pdf)' })).toBeTruthy();
 });
 
 test('shared-capacity Venue modal blocks lowering capacity below linked session reservations and opens SessionEditor stack screen', async () => {

@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Alert, Platform } from 'react-native';
 import { LOGO_BASE64 } from './logoBase64';
+import { buildXlsxBase64, XLSX_MIME_TYPE, XLSX_UTI } from './xlsxBuilder';
 
 const sanitizeFileName = (name: string) => {
   return name.replace(/[^a-z0-9]/gi, '_').replace(/_+/g, '_');
@@ -247,31 +248,15 @@ export const exportToExcel = async (data: any[], eventName: string) => {
       ];
     });
 
-    const excelContent = `
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-      <head><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Whitelist</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
-      <body>
-        <table border="1">
-          <thead>
-            <tr style="background-color: #f1f5f9;">
-              ${headers.map(h => `<th style="font-weight: bold; padding: 5px;">${h}</th>`).join('')}
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(row => `
-              <tr>
-                ${row.map(cell => `<td style="padding: 5px;">${cell}</td>`).join('')}
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </body>
-      </html>
-    `;
+    const base64Workbook = buildXlsxBase64({
+      sheetName: 'Whitelist',
+      headers,
+      rows,
+    });
 
-    const fileName = `${sanitizeFileName(eventName)}_Whitelist_${getTimestamp()}.xls`;
+    const fileName = `${sanitizeFileName(eventName)}_Whitelist_${getTimestamp()}.xlsx`;
     const tempUri = `${FileSystem.cacheDirectory}${fileName}`;
-    await FileSystem.writeAsStringAsync(tempUri, excelContent, { encoding: FileSystem.EncodingType.UTF8 });
+    await FileSystem.writeAsStringAsync(tempUri, base64Workbook, { encoding: FileSystem.EncodingType.Base64 });
 
     if (Platform.OS === 'android') {
       const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
@@ -279,9 +264,9 @@ export const exportToExcel = async (data: any[], eventName: string) => {
         const createdFileUri = await FileSystem.StorageAccessFramework.createFileAsync(
           permissions.directoryUri,
           fileName,
-          'application/vnd.ms-excel'
+          XLSX_MIME_TYPE
         );
-        await FileSystem.writeAsStringAsync(createdFileUri, excelContent, { encoding: FileSystem.EncodingType.UTF8 });
+        await FileSystem.writeAsStringAsync(createdFileUri, base64Workbook, { encoding: FileSystem.EncodingType.Base64 });
         return true;
       }
     }
@@ -290,7 +275,8 @@ export const exportToExcel = async (data: any[], eventName: string) => {
     const newUri = `${FileSystem.documentDirectory}${fileName}`;
     await FileSystem.moveAsync({ from: tempUri, to: newUri });
     await Sharing.shareAsync(newUri, {
-      mimeType: 'application/vnd.ms-excel',
+      mimeType: XLSX_MIME_TYPE,
+      UTI: XLSX_UTI,
       dialogTitle: 'Download Whitelist Excel'
     });
     return true;
@@ -302,11 +288,19 @@ export const exportToExcel = async (data: any[], eventName: string) => {
 
 export const exportRegistryToPDF = async (data: any[], eventName: string, activeTab: string) => {
   try {
+    const sortedData = [...data].sort((a, b) => {
+      const nameA = String(a.full_name || 'Anonymous').trim();
+      const nameB = String(b.full_name || 'Anonymous').trim();
+      const nameComp = nameA.localeCompare(nameB, undefined, { sensitivity: 'base', numeric: true });
+      if (nameComp !== 0) return nameComp;
+      return String(a.section || '').trim().localeCompare(String(b.section || '').trim(), undefined, { sensitivity: 'base', numeric: true });
+    });
+
     // Chunk dataset to prevent WebView layout memory exhaustion on Android
     const CHUNK_SIZE = 28;
     const chunks: any[][] = [];
-    for (let i = 0; i < data.length; i += CHUNK_SIZE) {
-      chunks.push(data.slice(i, i + CHUNK_SIZE));
+    for (let i = 0; i < sortedData.length; i += CHUNK_SIZE) {
+      chunks.push(sortedData.slice(i, i + CHUNK_SIZE));
     }
 
     const html = `
@@ -445,8 +439,16 @@ export const exportRegistryToPDF = async (data: any[], eventName: string, active
 
 export const exportRegistryToExcel = async (data: any[], eventName: string, activeTab: string) => {
   try {
+    const sortedData = [...data].sort((a, b) => {
+      const nameA = String(a.full_name || 'Anonymous').trim();
+      const nameB = String(b.full_name || 'Anonymous').trim();
+      const nameComp = nameA.localeCompare(nameB, undefined, { sensitivity: 'base', numeric: true });
+      if (nameComp !== 0) return nameComp;
+      return String(a.section || '').trim().localeCompare(String(b.section || '').trim(), undefined, { sensitivity: 'base', numeric: true });
+    });
+
     const headers = ['Full Name', 'Email', 'Role', 'Year', 'Section', 'ID / Dept', 'Status'];
-    const rows = data.map(item => [
+    const rows = sortedData.map(item => [
       item.full_name,
       item.email || '-',
       item.role,
@@ -456,32 +458,15 @@ export const exportRegistryToExcel = async (data: any[], eventName: string, acti
       item.status
     ]);
 
-    // Generate HTML-based Excel content for perfect cell alignment
-    const excelContent = `
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-      <head><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Registry</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
-      <body>
-        <table border="1">
-          <thead>
-            <tr style="background-color: #f1f5f9;">
-              ${headers.map(h => `<th style="font-weight: bold; padding: 5px;">${h}</th>`).join('')}
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(row => `
-              <tr>
-                ${row.map(cell => `<td style="padding: 5px;">${cell}</td>`).join('')}
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </body>
-      </html>
-    `;
+    const base64Workbook = buildXlsxBase64({
+      sheetName: 'Registry',
+      headers,
+      rows,
+    });
 
-    const fileName = `${sanitizeFileName(eventName)}_${activeTab}_Registry_${getTimestamp()}.xls`;
+    const fileName = `${sanitizeFileName(eventName)}_${sanitizeFileName(activeTab)}_Registry_${getTimestamp()}.xlsx`;
     const tempUri = `${FileSystem.cacheDirectory}${fileName}`;
-    await FileSystem.writeAsStringAsync(tempUri, excelContent, { encoding: FileSystem.EncodingType.UTF8 });
+    await FileSystem.writeAsStringAsync(tempUri, base64Workbook, { encoding: FileSystem.EncodingType.Base64 });
 
     if (Platform.OS === 'android') {
       const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
@@ -489,9 +474,9 @@ export const exportRegistryToExcel = async (data: any[], eventName: string, acti
         const createdFileUri = await FileSystem.StorageAccessFramework.createFileAsync(
           permissions.directoryUri,
           fileName,
-          'application/vnd.ms-excel'
+          XLSX_MIME_TYPE
         );
-        await FileSystem.writeAsStringAsync(createdFileUri, excelContent, { encoding: FileSystem.EncodingType.UTF8 });
+        await FileSystem.writeAsStringAsync(createdFileUri, base64Workbook, { encoding: FileSystem.EncodingType.Base64 });
         return true;
       }
     }
@@ -500,7 +485,8 @@ export const exportRegistryToExcel = async (data: any[], eventName: string, acti
     const newUri = `${FileSystem.documentDirectory}${fileName}`;
     await FileSystem.moveAsync({ from: tempUri, to: newUri });
     await Sharing.shareAsync(newUri, {
-      mimeType: 'application/vnd.ms-excel',
+      mimeType: XLSX_MIME_TYPE,
+      UTI: XLSX_UTI,
       dialogTitle: 'Download Registry Excel'
     });
     return true;
@@ -676,31 +662,15 @@ export const exportPosterClearanceToExcel = async (data: any[], eventName: strin
       ];
     });
 
-    const excelContent = `
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-      <head><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>PosterClearance</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
-      <body>
-        <table border="1">
-          <thead>
-            <tr style="background-color: #f1f5f9;">
-              ${headers.map(h => `<th style="font-weight: bold; padding: 5px;">${h}</th>`).join('')}
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(row => `
-              <tr>
-                ${row.map(cell => `<td style="padding: 5px;">${cell}</td>`).join('')}
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </body>
-      </html>
-    `;
+    const base64Workbook = buildXlsxBase64({
+      sheetName: 'PosterClearance',
+      headers,
+      rows,
+    });
 
-    const fileName = `${sanitizeFileName(eventName)}_Poster_Clearance_${getTimestamp()}.xls`;
+    const fileName = `${sanitizeFileName(eventName)}_Poster_Clearance_${getTimestamp()}.xlsx`;
     const tempUri = `${FileSystem.cacheDirectory}${fileName}`;
-    await FileSystem.writeAsStringAsync(tempUri, excelContent, { encoding: FileSystem.EncodingType.UTF8 });
+    await FileSystem.writeAsStringAsync(tempUri, base64Workbook, { encoding: FileSystem.EncodingType.Base64 });
 
     if (Platform.OS === 'android') {
       const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
@@ -708,9 +678,9 @@ export const exportPosterClearanceToExcel = async (data: any[], eventName: strin
         const createdFileUri = await FileSystem.StorageAccessFramework.createFileAsync(
           permissions.directoryUri,
           fileName,
-          'application/vnd.ms-excel'
+          XLSX_MIME_TYPE
         );
-        await FileSystem.writeAsStringAsync(createdFileUri, excelContent, { encoding: FileSystem.EncodingType.UTF8 });
+        await FileSystem.writeAsStringAsync(createdFileUri, base64Workbook, { encoding: FileSystem.EncodingType.Base64 });
         return true;
       }
     }
@@ -718,7 +688,8 @@ export const exportPosterClearanceToExcel = async (data: any[], eventName: strin
     const newUri = `${FileSystem.documentDirectory}${fileName}`;
     await FileSystem.moveAsync({ from: tempUri, to: newUri });
     await Sharing.shareAsync(newUri, {
-      mimeType: 'application/vnd.ms-excel',
+      mimeType: XLSX_MIME_TYPE,
+      UTI: XLSX_UTI,
       dialogTitle: 'Download Poster Clearance Excel'
     });
     return true;
@@ -732,6 +703,7 @@ export interface WorkspaceReportTable {
   title: string;
   subtitle?: string;
   eventName: string;
+  fileBase?: string;
   columns: string[];
   rows: (string | number | boolean | null | undefined)[][];
 }
@@ -819,8 +791,13 @@ export const exportTableToPDF = async (report: WorkspaceReportTable, fileBaseNam
   `;
 
   const { uri } = await Print.printToFileAsync({ html });
-  const fileName = `${sanitizeFileName(fileBaseName)}_${getTimestamp()}.pdf`;
+  const cleanBase = String(fileBaseName || 'Report')
+    .replace(/[^a-z0-9-]+/gi, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '') || 'Report';
+  const fileName = `${cleanBase}.pdf`;
   const targetUri = `${FileSystem.cacheDirectory}${fileName}`;
+  await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => {});
   await FileSystem.moveAsync({ from: uri, to: targetUri });
   if (!(await Sharing.isAvailableAsync())) {
     throw new Error('File sharing is unavailable on this device.');

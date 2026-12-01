@@ -1,0 +1,338 @@
+const summitEvaluationTemplate = {
+  title: 'CCS Summit 2026 – Evaluation Form',
+  questions: [
+    {
+      id: 'page_info',
+      title: 'CCS Summit 2026 – Evaluation Form',
+      description:
+        'Thank you for attending the CCS Summit 2026! Please complete this evaluation to help us improve future events.\n\nNote: Please submit a separate response for each specific activity or seminar you attended.',
+      questions: [
+        {
+          id: 'full_name',
+          type: 'text',
+          subtype: 'short',
+          label: 'Full Name (Last Name, First Name, M.I.)',
+          required: true,
+          statements: [],
+        },
+        {
+          id: 'student_number',
+          type: 'text',
+          subtype: 'short',
+          label: 'Student Number / ID',
+          required: true,
+          statements: [],
+        },
+        {
+          id: 'program_year_section',
+          type: 'text',
+          subtype: 'short',
+          label: 'Program, Year & Section (e.g., BSIT-1A, SFIT-1A, BAIT-1A)',
+          required: true,
+          statements: [],
+        },
+        {
+          id: 'evaluation_day',
+          type: 'choice',
+          label: 'Which day are you evaluating?',
+          required: true,
+          statements: [],
+          options: [
+            'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions',
+            'Day 2 – Innovate: Hackathon, Innovation Challenge, E-Sports, and Awarding / Recognition Ceremony',
+            'Day 3 – Transform: Organization-Led Seminars',
+          ],
+          optionBranches: {
+            'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions': 'page_day_1',
+            'Day 2 – Innovate: Hackathon, Innovation Challenge, E-Sports, and Awarding / Recognition Ceremony': 'page_day_2',
+            'Day 3 – Transform: Organization-Led Seminars': 'page_day_3',
+          },
+        },
+      ],
+    },
+    {
+      id: 'page_day_1',
+      title: 'DAY 1 – CCS SUMMIT OPENING, INDUSTRY TALK, DESIGN THINKING, AND COMPETITIONS',
+      description: '',
+      showIf: {
+        questionId: 'evaluation_day',
+        equals: 'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions',
+      },
+      questions: [
+        {
+          id: 'day_1_activity',
+          type: 'choice',
+          label: 'Select the Day 1 activity you attended:',
+          required: true,
+          statements: [],
+          showIf: {
+            questionId: 'evaluation_day',
+            equals: 'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions',
+          },
+          options: [
+            'CCS Summit Opening Morning Session (8:30AM - 12NN) (Auditorium)',
+            'CCS Summit Opening Afternoon Session (1PM - 5:15PM) (Auditorium)',
+            'CCS Summit (Quiz Bee) (10:15AM - 5:00PM) (Gymnasium)',
+            'CCS Summit (Technical Competition) (10:15AM - 5:00PM) (Computer Laboratory)',
+          ],
+          optionBranches: {
+            'CCS Summit Opening Morning Session (8:30AM - 12NN) (Auditorium)': 'page_session_eval',
+            'CCS Summit Opening Afternoon Session (1PM - 5:15PM) (Auditorium)': 'page_session_eval',
+            'CCS Summit (Quiz Bee) (10:15AM - 5:00PM) (Gymnasium)': 'page_competition_eval',
+            'CCS Summit (Technical Competition) (10:15AM - 5:00PM) (Computer Laboratory)': 'page_competition_eval',
+          },
+        },
+      ],
+    },
+    {
+      id: 'page_day_2',
+      title: 'DAY 2 – INNOVATE: HACKATHON, INNOVATION CHALLENGE, E-SPORTS, AND AWARDING / RECOGNITION CEREMONY',
+      description: '',
+      showIf: {
+        questionId: 'evaluation_day',
+        equals: 'Day 2 – Innovate: Hackathon, Innovation Challenge, E-Sports, and Awarding / Recognition Ceremony',
+      },
+      questions: [
+        {
+          id: 'day_2_activity',
+          type: 'choice',
+          label: 'Select the Day 2 activity you attended:',
+          required: true,
+          statements: [],
+          showIf: {
+            questionId: 'evaluation_day',
+            equals: 'Day 2 – Innovate: Hackathon, Innovation Challenge, E-Sports, and Awarding / Recognition Ceremony',
+          },
+          options: [
+            'CCS Summit Hackathon / Innovation Challenge (8:00AM - 3:00PM) (Computer Laboratory)',
+            'CCS Summit Final Presentation, Day 1&2 Recognition and Announcements, and Day 2 Synthesis (3:00PM - 5:00PM) (Auditorium)',
+            'CCS Summit Esport (8:00AM - 10:30AM) (Student Resource Center, New Academic Bldg Lobby)',
+          ],
+          optionBranches: {
+            'CCS Summit Hackathon / Innovation Challenge (8:00AM - 3:00PM) (Computer Laboratory)': 'page_competition_eval',
+            'CCS Summit Final Presentation, Day 1&2 Recognition and Announcements, and Day 2 Synthesis (3:00PM - 5:00PM) (Auditorium)': 'page_session_eval',
+            'CCS Summit Esport (8:00AM - 10:30AM) (Student Resource Center, New Academic Bldg Lobby)': 'page_competition_eval',
+          },
+        },
+      ],
+    },
+    {
+      id: 'page_day_3',
+      title: 'DAY 3 – TRANSFORM: ORGANIZATION-LED SEMINARS',
+      description: '',
+      showIf: {
+        questionId: 'evaluation_day',
+        equals: 'Day 3 – Transform: Organization-Led Seminars',
+      },
+      questions: [
+        {
+          id: 'day_3_seminar',
+          type: 'choice',
+          label: 'Select the Day 3 seminar you attended:',
+          required: true,
+          statements: [],
+          showIf: {
+            questionId: 'evaluation_day',
+            equals: 'Day 3 – Transform: Organization-Led Seminars',
+          },
+          options: [
+            'SYVSIS – Seminar focusing on Emerging Trends in Information Systems',
+            'JPCS CyberSecureU 2026: Break. Defend. Secure.',
+            'LESIT – Seminar focusing on Artificial Intelligence (AI)',
+          ],
+          optionBranches: {
+            'SYVSIS – Seminar focusing on Emerging Trends in Information Systems': 'page_session_eval',
+            'JPCS CyberSecureU 2026: Break. Defend. Secure.': 'page_session_eval',
+            'LESIT – Seminar focusing on Artificial Intelligence (AI)': 'page_session_eval',
+          },
+        },
+      ],
+    },
+    {
+      id: 'page_session_eval',
+      title: 'Session / Seminar Evaluation',
+      description: 'Rate each statement from 1 (Strongly Disagree / Poor) to 5 (Strongly Agree / Excellent).',
+      submitAfterPage: true,
+      showIf: {
+        anyOf: [
+          {
+            questionId: 'day_1_activity',
+            in: [
+              'CCS Summit Opening Morning Session (8:30AM - 12NN) (Auditorium)',
+              'CCS Summit Opening Afternoon Session (1PM - 5:15PM) (Auditorium)',
+            ],
+          },
+          {
+            questionId: 'day_2_activity',
+            equals: 'CCS Summit Final Presentation, Day 1&2 Recognition and Announcements, and Day 2 Synthesis (3:00PM - 5:00PM) (Auditorium)',
+          },
+          {
+            questionId: 'day_3_seminar',
+            in: [
+              'SYVSIS – Seminar focusing on Emerging Trends in Information Systems',
+              'JPCS CyberSecureU 2026: Break. Defend. Secure.',
+              'LESIT – Seminar focusing on Artificial Intelligence (AI)',
+            ],
+          },
+        ],
+      },
+      questions: [
+        {
+          id: 'session_program_flow',
+          type: 'rating',
+          label: '1. Program Flow & Pacing: The program started on time and transitions between segments were smooth.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'session_content_relevance',
+          type: 'rating',
+          label: '2. Content & Relevance: The topics, presentations, or talks were informative and relevant to my field.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'session_speaker_delivery',
+          type: 'rating',
+          label: '3. Speaker / Host Delivery: The speakers and hosts were engaging, clear, and well-prepared.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'session_knowledge_takeaways',
+          type: 'rating',
+          label: '4. Knowledge & Takeaways: The session increased my understanding or gave me practical insights.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'session_audio_visuals_venue',
+          type: 'rating',
+          label: '5. Audio, Visuals & Venue: The sound system, screen visibility, and venue setup were comfortable and free of technical issues.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'session_takeaway_suggestion',
+          type: 'text',
+          subtype: 'long',
+          label: 'What was your biggest takeaway, favorite part, or suggestion for this session?',
+          required: false,
+          statements: [],
+        },
+      ],
+    },
+    {
+      id: 'page_competition_eval',
+      title: 'Competition / Hackathon / Esports Evaluation',
+      description: 'Rate each statement from 1 (Strongly Disagree / Poor) to 5 (Strongly Agree / Excellent).',
+      submitAfterPage: true,
+      showIf: {
+        anyOf: [
+          {
+            questionId: 'day_1_activity',
+            in: [
+              'CCS Summit (Quiz Bee) (10:15AM - 5:00PM) (Gymnasium)',
+              'CCS Summit (Technical Competition) (10:15AM - 5:00PM) (Computer Laboratory)',
+            ],
+          },
+          {
+            questionId: 'day_2_activity',
+            in: [
+              'CCS Summit Hackathon / Innovation Challenge (8:00AM - 3:00PM) (Computer Laboratory)',
+              'CCS Summit Esport (8:00AM - 10:30AM) (Student Resource Center, New Academic Bldg Lobby)',
+            ],
+          },
+        ],
+      },
+      questions: [
+        {
+          id: 'competition_role',
+          type: 'choice',
+          label: 'What was your role in this activity?',
+          required: true,
+          statements: [],
+          options: [
+            'Participant / Player',
+            'Audience / Spectator',
+          ],
+        },
+        {
+          id: 'competition_guidelines_mechanics',
+          type: 'rating',
+          label: '1. Guidelines & Mechanics: The competition rules, mechanics, and judging criteria were explained clearly beforehand.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'competition_equipment_network_venue',
+          type: 'rating',
+          label: '2. Equipment, Network & Venue: The computers, internet connection, power outlets, and venue setup worked reliably without major delays.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'competition_fairness_facilitation',
+          type: 'rating',
+          label: '3. Fairness & Facilitation: The marshals, facilitators, and judges managed the event fairly and professionally.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'competition_time_allocation',
+          type: 'rating',
+          label: '4. Time Allocation: The time given to complete the challenges or matches was fair and realistic.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'competition_overall_organization',
+          type: 'rating',
+          label: '5. Overall Event Organization: The competition was well-coordinated and engaging.',
+          required: true,
+          statements: [],
+          min: 1,
+          max: 5,
+          scaleLabels: ['Strongly Disagree / Poor', 'Strongly Agree / Excellent'],
+        },
+        {
+          id: 'competition_issues_suggestions',
+          type: 'text',
+          subtype: 'long',
+          label: 'Any technical issues, rule clarifications, or suggestions for future competitions?',
+          required: false,
+          statements: [],
+        },
+      ],
+    },
+  ],
+};
+
+module.exports = { summitEvaluationTemplate };

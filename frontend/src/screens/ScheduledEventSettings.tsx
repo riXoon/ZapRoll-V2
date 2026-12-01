@@ -4,12 +4,13 @@ import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platfo
 import { NavigationProp, ParamListBase, useFocusEffect } from '@react-navigation/native';
 import { styles as theme } from '../components/eventSettingsStyles';
 import { SettingsHeading } from '../components/SettingsHeading';
+import { ExportFormatModal } from '../components/ExportFormatModal';
 import { eventLayout, touchHitSlop } from '../components/eventLayout';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { Calendar, ChevronRight, Clock, LayoutDashboard, Users, Plus, Star, ClipboardCheck, Save, QrCode, MapPin, Pencil, Download, SlidersHorizontal, X, type LucideIcon } from 'lucide-react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest } from '../lib/eventWorkspace';
+import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest, type ParticipantExportFilters } from '../lib/eventWorkspace';
 import { type SelectedEvent, useEventSelection } from '../lib/eventSelection';
 
 type Role = {
@@ -50,13 +51,15 @@ function participantCategoryLabel(category: string, counts?: Record<string, numb
 }
 type SettingsEvent = SelectedEvent & {
   pre_reg_manual?: boolean; pre_reg_open?: boolean; student_pre_registration_only?: boolean;
-  shared_venue_capacity?: boolean; walkin_open?: boolean;
+  shared_venue_capacity?: boolean; walkin_open?: boolean; evaluation_open?: boolean;
 };
 type Workspace = {
   event: SettingsEvent; roles: Role[]; venues: Venue[]; sessions: Session[];
   pre_registration_url?: string | null;
   walkin_url?: string | null;
   walkin_qr_url?: string | null;
+  evaluation_url?: string | null;
+  evaluation_qr_url?: string | null;
   google_forms_registration_url?: string;
   registration_categories?: string[];
 };
@@ -350,6 +353,7 @@ const registration = StyleSheet.create({
   sessionBadgeChecked: { backgroundColor: palette.emerald.surface, borderColor: palette.emerald.edge },
   sessionBadgeText: { color: palette.secondary, fontSize: 11, fontWeight: '600' },
   sessionBadgeCheckedText: { color: palette.emerald.ink, fontWeight: '700' },
+  fieldLabel: { color: palette.muted, fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 },
 });
 
 function EditControl({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) {
@@ -481,7 +485,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
   roles: Role[];
   busy: boolean;
   onLoad: (after?: string, category?: string, sessionId?: string, q?: string) => void;
-  onExport: (format: 'xlsx' | 'pdf', sessionId?: string, category?: string) => void;
+  onExport: (format: 'xlsx' | 'pdf', filters?: ParticipantExportFilters) => Promise<void> | void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState(participants.query || '');
@@ -556,13 +560,27 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
     onLoad(undefined, participants.category, participants.sessionId, query);
   }, [onLoad, participants.category, participants.sessionId, query]);
 
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null);
+
   const openExportPrompt = useCallback(() => {
-    Alert.alert('Export Participant Records', 'Choose a file format to export the current filtered list.', [
-      { text: 'Excel (.xlsx)', onPress: () => onExport('xlsx', participants.sessionId, participants.category) },
-      { text: 'PDF (.pdf)', onPress: () => onExport('pdf', participants.sessionId, participants.category) },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  }, [onExport, participants.sessionId, participants.category]);
+    setShowExportModal(true);
+  }, []);
+
+  const handleSelectExportFormat = useCallback(async (format: 'xlsx' | 'pdf', chosenFilters?: ParticipantExportFilters) => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      await onExport(format, chosenFilters ?? {
+        status: filter,
+        sessionId: participants.sessionId,
+        category: participants.category,
+      });
+    } finally {
+      setExportingFormat(null);
+      setShowExportModal(false);
+    }
+  }, [exportingFormat, filter, onExport, participants.sessionId, participants.category]);
 
   const handleInspect = useCallback((person: Person, categoryName?: string, state: AttendanceState = 'pending') => {
     setInspected({ person, categoryName, state });
@@ -923,6 +941,26 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
               )}
             </View>
           </Modal>
+
+          <ExportFormatModal
+            visible={showExportModal}
+            title="Export Participant Records"
+            subtitle="Customize filters below. Sorted alphabetically with sections."
+            busy={exportingFormat !== null}
+            loadingFormat={exportingFormat}
+            filterConfig={{
+              sessions: sessions.map(s => ({ id: s.id, title: s.title })),
+              roles: roles.map(r => ({ id: r.id, name: r.name })),
+              categories: participants.categories,
+              initial: {
+                status: filter,
+                sessionId: participants.sessionId,
+                category: participants.category,
+              },
+            }}
+            onSelect={(format, chosenFilters) => void handleSelectExportFormat(format, chosenFilters)}
+            onClose={() => { if (!exportingFormat) setShowExportModal(false); }}
+          />
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -952,6 +990,11 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const [staffCheckin, setStaffCheckin] = useState<{
     session: Session; identity: string; error?: string; receipt?: string;
   } | null>(null);
+  const [exportPrompt, setExportPrompt] = useState<{
+    kind: 'participants' | 'attendance' | 'feedback' | 'event-evaluation' | 'student-colleges';
+    sessionId?: string;
+  } | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const operation = useRef(false);
@@ -1127,18 +1170,32 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     })
     : [];
 
-  const share = (kind: 'participants' | 'attendance' | 'feedback' | 'student-colleges', sessionId?: string) => {
+  const share = (kind: 'participants' | 'attendance' | 'feedback' | 'event-evaluation' | 'student-colleges', sessionId?: string) => {
     if (!selected) return;
+    setExportPrompt({ kind, sessionId });
+  };
+
+  const runExport = async (format: 'xlsx' | 'pdf', chosenFilters?: ParticipantExportFilters) => {
+    if (!selected || !exportPrompt || exportingFormat) return;
+    const { kind, sessionId } = exportPrompt;
     const id = selected.event.id;
-    const run = (format: 'xlsx' | 'pdf') => perform(async () => {
+    setExportingFormat(format);
+    try {
       const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
-      await exportWorkspaceReport(id, kind, format, sessionId);
-    });
-    Alert.alert('Export Format', 'Choose a file format to export.', [
-      { text: 'Excel (.xlsx)', onPress: () => void run('xlsx') },
-      { text: 'PDF (.pdf)', onPress: () => void run('pdf') },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+      const effectiveSessionId = chosenFilters ? chosenFilters.sessionId : sessionId;
+      await exportWorkspaceReport(id, kind, format, effectiveSessionId, chosenFilters?.category, {
+        status: chosenFilters?.status,
+        roleId: chosenFilters?.roleId,
+        section: chosenFilters?.section,
+      });
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : 'Could not export report.';
+      setError(msg);
+      Alert.alert('Export failed', msg);
+    } finally {
+      setExportingFormat(null);
+      setExportPrompt(null);
+    }
   };
 
   const capacityValues = (caps: Record<string, number>) => Object.fromEntries(Object.entries(caps).map(([id, value]) => [`cap-${id}`, String(value)]));
@@ -1295,6 +1352,10 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     const saved = await workspaceRequest<{ id: string; walkin_open: boolean }>(`/${event.id}/actions/walkin-status`, { open });
     setSelected(workspace => workspace && ({ ...workspace, event: { ...workspace.event, walkin_open: saved.walkin_open } }));
   });
+  const toggleEventEvaluation = (open: boolean) => perform(async () => {
+    const saved = await workspaceRequest<{ id: string; evaluation_open: boolean }>(`/${event.id}/actions/evaluation-status`, { open });
+    setSelected(workspace => workspace && ({ ...workspace, event: { ...workspace.event, evaluation_open: saved.evaluation_open } }));
+  });
   const toggleFeedback = (sessionId: string, open: boolean) => perform(async () => {
     const saved = await workspaceRequest<{ id: string; feedback_open: boolean }>(`/${event.id}/actions/feedback-status`, {
       session_id: sessionId, open,
@@ -1377,9 +1438,9 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         </Card>}
         {!isSetup && (() => {
           const totalPreReg = selected.roles.reduce((sum, r) => sum + (r.registrations?.[0]?.count ?? 0), 0);
-          const totalSessionSeats = selected.sessions.reduce((sum, s) => sum + (s.capacity ?? 0), 0);
-          const totalReservedSeats = selected.sessions.reduce((sum, s) => sum + (s.reserved ?? s.reservations?.[0]?.count ?? 0), 0);
-          const fillPct = totalSessionSeats > 0 ? Math.min(100, Math.round((totalReservedSeats / totalSessionSeats) * 100)) : 0;
+          const sessionCount = selected.sessions.length;
+          const dayCount = visibleDays.length;
+          const sessionsLabel = `${sessionCount === 1 ? 'Session' : 'Sessions'}${dayCount > 0 ? ` · ${dayCount} ${dayCount === 1 ? 'day' : 'days'}` : ''}`;
           return <View style={registration.kpiStrip}>
             <View style={registration.kpiCell}>
               <Text style={[registration.kpiVal, { color: palette.emerald.ink }]}>{totalPreReg.toLocaleString()}</Text>
@@ -1387,13 +1448,8 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
             </View>
             <View style={registration.kpiDivider} />
             <View style={registration.kpiCell}>
-              <Text style={[registration.kpiVal, { color: palette.blue.ink }]}>{totalSessionSeats.toLocaleString()}</Text>
-              <Text style={registration.kpiLbl}>Venue seats</Text>
-            </View>
-            <View style={registration.kpiDivider} />
-            <View style={registration.kpiCell}>
-              <Text style={[registration.kpiVal, { color: fillPct >= 90 ? palette.rose.ink : fillPct >= 75 ? palette.amber.ink : palette.text }]}>{fillPct}%</Text>
-              <Text style={registration.kpiLbl}>Seats filled</Text>
+              <Text style={[registration.kpiVal, { color: palette.blue.ink }]}>{sessionCount.toLocaleString()}</Text>
+              <Text style={registration.kpiLbl}>{sessionsLabel}</Text>
             </View>
           </View>;
         })()}
@@ -1592,23 +1648,29 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           })}
         </Card>}
         {!isSetup && visibleSessions.length > 0 && (() => {
+          const openSessionsCount = visibleSessions.filter(s =>
+            s.attendance_open_override ?? (
+              selected.event.lifecycle === 'active' && now >= Date.parse(s.checkin_opens_at) && now < Date.parse(s.ends_at)
+            )
+          ).length;
           const dayCheckedIn = visibleSessions.reduce((sum, s) => sum + (s.checkins?.[0]?.count ?? 0), 0);
-          const dayReserved = visibleSessions.reduce((sum, s) => sum + (s.reserved ?? s.reservations?.[0]?.count ?? 0), 0);
-          const dayCap = visibleSessions.reduce((sum, s) => sum + (s.capacity ?? 0), 0);
+          const totalPreReg = selected.roles.reduce((sum, r) => sum + (r.registrations?.[0]?.count ?? 0), 0);
           return <View style={registration.kpiStrip}>
             <View style={registration.kpiCell}>
+              <Text style={[registration.kpiVal, openSessionsCount > 0 && { color: palette.emerald.ink }]}>
+                {openSessionsCount} / {visibleSessions.length}
+              </Text>
+              <Text style={registration.kpiLbl}>Sessions open</Text>
+            </View>
+            <View style={registration.kpiDivider} />
+            <View style={registration.kpiCell}>
               <Text style={[registration.kpiVal, { color: palette.emerald.ink }]}>{dayCheckedIn.toLocaleString()}</Text>
-              <Text style={registration.kpiLbl}>Checked in</Text>
+              <Text style={registration.kpiLbl}>Total check-ins</Text>
             </View>
             <View style={registration.kpiDivider} />
             <View style={registration.kpiCell}>
-              <Text style={[registration.kpiVal, { color: palette.blue.ink }]}>{dayReserved.toLocaleString()}</Text>
-              <Text style={registration.kpiLbl}>Pre-registered</Text>
-            </View>
-            <View style={registration.kpiDivider} />
-            <View style={registration.kpiCell}>
-              <Text style={registration.kpiVal}>{dayCap.toLocaleString()}</Text>
-              <Text style={registration.kpiLbl}>Venue cap</Text>
+              <Text style={[registration.kpiVal, { color: palette.blue.ink }]}>{totalPreReg.toLocaleString()}</Text>
+              <Text style={registration.kpiLbl}>Event registrants</Text>
             </View>
           </View>;
         })()}
@@ -1827,6 +1889,48 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         </Card>}
       </>}
       {activeTab === 'post-event' && <>
+        {(() => {
+          const eventEvalOpen = Boolean(selected.event.evaluation_open);
+          return <Card collapsible tone={palette.violet}
+            summary={eventEvalOpen ? 'Open · Whole-event evaluation QR' : 'Closed · Turn on to accept evaluations'}
+            title="Event Evaluation Form" icon={Star}>
+            <View style={registration.statusRow}>
+              <View style={registration.statusBadgeRow}>
+                <View style={[registration.statusPill, eventEvalOpen ? registration.statusPillOpen : registration.statusPillClosed]}>
+                  <Text style={[registration.statusPillText, eventEvalOpen ? registration.open : registration.closed]}>
+                    {eventEvalOpen ? 'Open' : 'Closed'}
+                  </Text>
+                </View>
+                <Text style={registration.detail}>
+                  {eventEvalOpen ? 'Accepting whole-event evaluations' : 'Turn on to accept evaluations'}
+                </Text>
+              </View>
+              <Switch accessibilityLabel="Event evaluation form open"
+                disabled={busy || !editable || selected.event.lifecycle !== 'active'}
+                value={eventEvalOpen} onValueChange={toggleEventEvaluation}
+                trackColor={{ false: '#334155', true: palette.violet.edge }} />
+            </View>
+            <Text style={registration.detail}>
+              Single evaluation form for the whole event with day and activity branching. Attendees submit one response per activity or seminar attended.
+            </Text>
+            {editable && selected.evaluation_url && (
+              <View style={{ marginTop: 8 }}>
+                <FormLink label="Event evaluation" value={selected.evaluation_url}
+                  qr={selected.evaluation_qr_url || selected.evaluation_url}
+                  onPress={url => showQr(url, `${selected.event.name} Evaluation Form`, 'session-eval')} />
+              </View>
+            )}
+            <View style={{ marginTop: 8, gap: 8 }}>
+              {editable && (
+                <Action title="Design Event Evaluation Form" disabled={busy}
+                  onPress={() => navigation.navigate('EvaluationForm', {
+                    eventId: event.id, eventName: event.name, formType: 'event-evaluation',
+                  })} />
+              )}
+              <ExportControl title="Export event evaluation" disabled={busy} onPress={() => void share('event-evaluation')} />
+            </View>
+          </Card>;
+        })()}
         {editable && <FormBuilderCard tone={palette.violet} title="Eval Form Builder"
           summary={`${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}`}
           action="Design Evaluation Form"
@@ -2223,12 +2327,27 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           roles={selected?.roles ?? []}
           busy={busy}
           onLoad={(after, category, sessionId, q) => void loadParticipants(after, category, sessionId, q)}
-          onExport={(format, sessionId, category) => {
+          onExport={async (format, chosenFilters) => {
             if (!selected) return;
-            void perform(async () => {
+            try {
               const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
-              await exportWorkspaceReport(selected.event.id, 'participants', format, sessionId, category);
-            });
+              await exportWorkspaceReport(
+                selected.event.id,
+                'participants',
+                format,
+                chosenFilters?.sessionId,
+                chosenFilters?.category,
+                {
+                  status: chosenFilters?.status,
+                  roleId: chosenFilters?.roleId,
+                  section: chosenFilters?.section,
+                },
+              );
+            } catch (cause) {
+              const msg = cause instanceof Error ? cause.message : 'Could not export participant records.';
+              setError(msg);
+              Alert.alert('Export failed', msg);
+            }
           }}
           onClose={() => {
             setParticipants(null);
@@ -2240,5 +2359,46 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
       )}
 
       {datePickerModal}
+
+      <ExportFormatModal
+        visible={!!exportPrompt}
+        title={
+          exportPrompt?.kind === 'participants'
+            ? 'Export Participant Records'
+            : exportPrompt?.kind === 'attendance'
+              ? 'Export Attendance Report'
+              : exportPrompt?.kind === 'feedback'
+                ? 'Export Feedback Report'
+                : exportPrompt?.kind === 'event-evaluation'
+                  ? 'Export Event Evaluation'
+                  : exportPrompt?.kind === 'student-colleges'
+                    ? 'Export Student Colleges'
+                    : 'Export Format'
+        }
+        subtitle={
+          exportPrompt?.kind === 'participants'
+            ? 'Students are sorted alphabetically with their sections included.'
+            : 'Choose a file format to download and share.'
+        }
+        contextBadge={
+          exportPrompt?.kind !== 'participants' && exportPrompt?.sessionId
+            ? selected?.sessions.find(s => s.id === exportPrompt.sessionId)?.title
+            : undefined
+        }
+        filterConfig={
+          exportPrompt?.kind === 'participants'
+            ? {
+                sessions: (selected?.sessions ?? []).map(s => ({ id: s.id, title: s.title })),
+                roles: (selected?.roles ?? []).map(r => ({ id: r.id, name: r.name })),
+                categories: selected?.registration_categories,
+                initial: { sessionId: exportPrompt.sessionId },
+              }
+            : undefined
+        }
+        busy={exportingFormat !== null}
+        loadingFormat={exportingFormat}
+        onSelect={(format, chosenFilters) => void runExport(format, chosenFilters)}
+        onClose={() => { if (!exportingFormat) setExportPrompt(null); }}
+      />
   </>;
 }

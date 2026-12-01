@@ -156,7 +156,19 @@ describe('exportUtils', () => {
   });
 
   describe('exportToExcel', () => {
-    it('should correctly build an Excel HTML document and share it', async () => {
+    const decodeBase64Bytes = (base64: string) => {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    };
+
+    const decodeBase64WorkbookText = (base64: string) =>
+      new TextDecoder('utf-8').decode(decodeBase64Bytes(base64));
+
+    it('should build a genuine .xlsx OpenXML workbook and share it', async () => {
       const mockData = [
         {
           full_name: 'Excel User',
@@ -169,17 +181,39 @@ describe('exportUtils', () => {
 
       const result = await exportToExcel(mockData, 'Data Export Event');
 
-      expect(FileSystem.writeAsStringAsync).toHaveBeenCalled();
-      expect(FileSystem.moveAsync).toHaveBeenCalled();
-      expect(Sharing.shareAsync).toHaveBeenCalled();
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
+        expect.stringMatching(/\.xlsx$/),
+        expect.any(String),
+        { encoding: FileSystem.EncodingType.Base64 },
+      );
+      expect(FileSystem.moveAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ to: expect.stringMatching(/\.xlsx$/) }),
+      );
+      expect(Sharing.shareAsync).toHaveBeenCalledWith(
+        expect.stringMatching(/\.xlsx$/),
+        expect.objectContaining({
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          UTI: 'org.openxmlformats.spreadsheetml.sheet',
+        }),
+      );
       expect(result).toBe(true);
 
-      const writeArgs = (FileSystem.writeAsStringAsync as jest.Mock).mock.calls[0][1];
-      expect(writeArgs).toContain('Excel User');
-      expect(writeArgs).toContain('excel@example.com');
+      const base64 = (FileSystem.writeAsStringAsync as jest.Mock).mock.calls[0][1];
+      const rawBytes = decodeBase64Bytes(base64);
+      // Must be a valid ZIP archive (PK\x03\x04) containing OOXML parts
+      expect(rawBytes[0]).toBe(0x50);
+      expect(rawBytes[1]).toBe(0x4b);
+      expect(rawBytes[2]).toBe(0x03);
+      expect(rawBytes[3]).toBe(0x04);
+
+      const workbookText = decodeBase64WorkbookText(base64);
+      expect(workbookText).toContain('[Content_Types].xml');
+      expect(workbookText).toContain('xl/worksheets/sheet1.xml');
+      expect(workbookText).toContain('Excel User');
+      expect(workbookText).toContain('excel@example.com');
       // Validate that legacy metadata keys correctly resolve
-      expect(writeArgs).toContain('3');
-      expect(writeArgs).toContain('C');
+      expect(workbookText).toContain('>3<');
+      expect(workbookText).toContain('>C<');
     });
 
     it('should sort the export data alphabetically by Section (primary) and Name (secondary) automatically', async () => {
@@ -213,18 +247,64 @@ describe('exportUtils', () => {
       const result = await exportToExcel(mockData, 'Sorting Event');
       expect(result).toBe(true);
 
-      const writeArgs = (FileSystem.writeAsStringAsync as jest.Mock).mock.calls[0][1];
+      const workbookText = decodeBase64WorkbookText(
+        (FileSystem.writeAsStringAsync as jest.Mock).mock.calls[0][1],
+      );
 
       const nameIndices = [
-        writeArgs.indexOf('Alice Green'),
-        writeArgs.indexOf('Zoe Yellow'),
-        writeArgs.indexOf('Bob Blue'),
-        writeArgs.indexOf('Charlie Brown')
+        workbookText.indexOf('Alice Green'),
+        workbookText.indexOf('Zoe Yellow'),
+        workbookText.indexOf('Bob Blue'),
+        workbookText.indexOf('Charlie Brown')
       ];
 
+      expect(nameIndices[0]).toBeGreaterThan(-1);
       expect(nameIndices[0]).toBeLessThan(nameIndices[1]);
       expect(nameIndices[1]).toBeLessThan(nameIndices[2]);
       expect(nameIndices[2]).toBeLessThan(nameIndices[3]);
+    });
+
+    it('should export participant registry as valid .xlsx sorted alphabetically with sections and escaped XML', async () => {
+      const mockRegistry = [
+        {
+          full_name: 'Zoe Reyes',
+          email: 'zoe@example.com',
+          role: 'Student',
+          year: '4th Year',
+          section: 'BSIT-4B',
+          extraInfo: '2026-0002',
+          status: 'In',
+        },
+        {
+          full_name: 'Juan & Maria <Test>\u0000',
+          email: 'juan@example.com',
+          role: 'Student',
+          year: '4th Year',
+          section: 'BSCS-4A',
+          extraInfo: '2026-0001',
+          status: 'In',
+        },
+      ];
+
+      const result = await exportRegistryToExcel(mockRegistry, 'CCS Summit', 'Student');
+      expect(result).toBe(true);
+
+      const base64 = (FileSystem.writeAsStringAsync as jest.Mock).mock.calls[0][1];
+      const workbookText = decodeBase64WorkbookText(base64);
+      const sheetStart = workbookText.indexOf('<worksheet ');
+      const sheetEnd = workbookText.indexOf('</worksheet>') + '</worksheet>'.length;
+      const sheetXml = workbookText.slice(sheetStart, sheetEnd);
+      expect(sheetXml).toContain('<t>Juan &amp; Maria &lt;Test&gt;</t>');
+      expect(sheetXml).toContain('<t>BSCS-4A</t>');
+      expect(sheetXml).toContain('<t>BSIT-4B</t>');
+      expect(sheetXml.indexOf('Juan &amp; Maria')).toBeLessThan(sheetXml.indexOf('Zoe Reyes'));
+      expect(sheetXml).not.toContain('\u0000');
+      expect(Sharing.shareAsync).toHaveBeenCalledWith(
+        expect.stringMatching(/CCS_Summit_Student_Registry_.*\.xlsx$/),
+        expect.objectContaining({
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+      );
     });
   });
 

@@ -42,8 +42,10 @@ import { eventPalette as palette } from '../components/eventPalette';
 type QuestionType = 'rating' | 'text' | 'choice' | 'checkbox' | 'likert' | 'privacy' | 'signature' | 'header';
 
 interface QuestionCondition {
-  questionId: string;
-  equals: string;
+  questionId?: string;
+  equals?: string;
+  in?: string[];
+  anyOf?: QuestionCondition[];
 }
 
 interface Question {
@@ -52,9 +54,13 @@ interface Question {
   label: string;
   statements: string[];
   options?: string[];
+  optionBranches?: Record<string, string>;
   subtype?: 'short' | 'long' | 'email' | 'number';
   required: boolean;
   likertScaleType?: 'agreement' | 'quality' | 'frequency' | 'satisfaction' | 'custom';
+  scaleLabels?: [string, string];
+  min?: number;
+  max?: number;
   hasOther?: boolean;
   showIf?: QuestionCondition;
 }
@@ -63,6 +69,8 @@ interface Page {
   id: string;
   title: string;
   description: string;
+  showIf?: QuestionCondition;
+  submitAfterPage?: boolean;
   questions: Question[];
 }
 
@@ -124,13 +132,15 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
   const registration = formType === 'pre-registration' || Boolean(roleId);
   const attendance = formType === 'attendance';
   const walkin = formType === 'walk-in';
+  const eventEvaluation = formType === 'event-evaluation';
   const unifiedAttendance = attendance && !sessionId;
-  const formTitle = registration ? 'Pre-Registration Form' : walkin ? 'Walk-in Check-in Form' : attendance ? 'Attendance Form' : 'Evaluation Form';
-  const targetName = registration || unifiedAttendance || walkin ? eventName : sessionTitle;
+  const formTitle = registration ? 'Pre-Registration Form' : walkin ? 'Walk-in Check-in Form' : eventEvaluation ? 'Event Evaluation Form' : attendance ? 'Attendance Form' : 'Evaluation Form';
+  const targetName = registration || unifiedAttendance || walkin || eventEvaluation ? eventName : sessionTitle;
   const workspacePath = roleId ? `/${eventId}/roles/${roleId}/pre-registration-template`
     : walkin ? `/${eventId}/walkin-template`
-      : unifiedAttendance ? `/${eventId}/attendance-template`
-        : sessionId ? `/${eventId}/sessions/${sessionId}/${attendance ? 'attendance' : 'evaluation'}-template` : null;
+      : eventEvaluation ? `/${eventId}/evaluation-template`
+        : unifiedAttendance ? `/${eventId}/attendance-template`
+          : sessionId ? `/${eventId}/sessions/${sessionId}/${attendance ? 'attendance' : 'evaluation'}-template` : null;
   const insets = useSafeAreaInsets();
   const roleDrafts = React.useRef(new Map<string, Page[]>());
   const [pages, setPages] = useState(() => initialPages(formTitle, walkin, eventName));
@@ -364,7 +374,7 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
         } else if (saved.url) {
           const url = saved.url;
           showAlert('Form saved', url, 'confirm', () => navigation.navigate('QRGenerator', {
-            url, title: registration ? 'Pre-registration' : walkin ? `${eventName} Walk-in Check-in` : targetName || formTitle, eventName, eventMode: 'scheduled',
+            url, title: registration ? 'Pre-registration' : walkin ? `${eventName} Walk-in Check-in` : eventEvaluation ? `${eventName} Evaluation` : targetName || formTitle, eventName, eventMode: 'scheduled',
             type: registration ? 'pre-reg' : walkin ? 'walkin' : attendance ? 'session-attendance' : 'session-eval',
             isPreReg: registration,
           }), 'Show QR');
@@ -449,7 +459,7 @@ const EvaluationFormScreen = ({ navigation, route }: any) => {
           <ArrowLeft color={palette.text} size={20} />
         </TouchableOpacity>
         <Text accessibilityRole="header" style={[eventLayout.detailTitle, styles.heading]}>
-          {registration ? 'Pre-registration form' : unifiedAttendance ? 'Attendance form' : 'Form builder'}
+          {registration ? 'Pre-registration form' : unifiedAttendance ? 'Attendance form' : eventEvaluation ? 'Event evaluation form' : 'Form builder'}
         </Text>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="View form JSON"
           onPress={() => setShowJsonModal(true)} style={eventLayout.iconButton}>

@@ -13,6 +13,7 @@ const summitId = 'dd191aad-6220-4683-96e0-c82e051acb9c';
 let lifecycle = 'active';
 let manualOpen = false;
 let walkinOpen = false;
+let evaluationOpen = false;
 let checkinOpen = false;
 let attendanceOverride = null;
 let attendanceOverrideColumnPresent = true;
@@ -71,9 +72,9 @@ before(async () => {
   };
   const values = {
     events: () => [{ id: eventId, event_mode: 'scheduled', lifecycle, name: 'Sample', timezone: 'Asia/Manila',
-      pre_reg_manual: true, pre_reg_open: manualOpen, walkin_open: walkinOpen, student_pre_registration_only: studentPreRegistrationOnly },
+      pre_reg_manual: true, pre_reg_open: manualOpen, walkin_open: walkinOpen, evaluation_open: evaluationOpen, student_pre_registration_only: studentPreRegistrationOnly },
     { id: summitId, event_mode: 'scheduled', lifecycle, name: 'CCS Summit', timezone: 'Asia/Manila',
-      pre_reg_manual: true, pre_reg_open: summitNativeRegistrationOpen, walkin_open: walkinOpen, student_pre_registration_only: summitNativeStudentOnly }],
+      pre_reg_manual: true, pre_reg_open: summitNativeRegistrationOpen, walkin_open: walkinOpen, evaluation_open: evaluationOpen, student_pre_registration_only: summitNativeStudentOnly }],
     event_roles: () => sharedPreRegistration ?? (collegeReport ? [{ ...role, name: 'Student' }] : [role]),
     event_schedule: () => {
       if (customSchedule) return customSchedule;
@@ -91,6 +92,7 @@ before(async () => {
     event_session_registrations: () => sessionRegistrations ?? [],
     event_participants: () => participantRecords ?? collegeReport ?? [],
     event_session_feedback: () => [],
+    event_evaluation_responses: () => [],
   };
   require.cache[config] = { exports: {
     from(table) {
@@ -124,6 +126,10 @@ before(async () => {
             value !== (table === 'event_schedule' && hostedSummitAttendance ? summitId : eventId)) matchedRow = false;
           return query;
         },
+        ilike: (column, value) => {
+          if (table === 'event_participants' && column === 'metadata->>participant_category') participantCategory = value;
+          return query;
+        },
         in: (column, list) => { inFilter = { column, list }; return query; },
         or: expression => { orFilter = expression; return query; },
         not: () => query,
@@ -146,7 +152,8 @@ before(async () => {
             }
             return Promise.resolve(selectError ? { error: selectError } : { data: rows }).then(callback);
           }
-          rows = rows.filter(row => participantCategory === undefined || row.participant_category === participantCategory);
+          rows = rows.filter(row => participantCategory === undefined
+            || String(row.participant_category || '').toLowerCase() === String(participantCategory).toLowerCase());
           if (sessionRegistrationFilter !== undefined && table === 'event_participants') {
             const allowedIds = new Set((sessionRegistrations ?? [])
               .filter(reg => reg.session_id === sessionRegistrationFilter)
@@ -196,6 +203,21 @@ before(async () => {
       if (name === 'set_scheduled_walkin_open') {
         walkinOpen = payload.p_open;
         return Promise.resolve({ data: { id: payload.p_event, walkin_open: walkinOpen } });
+      }
+      if (name === 'set_scheduled_evaluation_open') {
+        evaluationOpen = payload.p_open;
+        return Promise.resolve({ data: { id: payload.p_event, evaluation_open: evaluationOpen } });
+      }
+      if (name === 'submit_event_evaluation') {
+        return Promise.resolve({ data: {
+          response_id: 'eval-resp-1',
+          event_id: payload.p_event,
+          submitted_at: '2026-12-02T05:00:00Z',
+          selected_day: payload.p_data?.selected_day || 'Day 1',
+          selected_activity: payload.p_data?.selected_activity || 'Opening',
+          evaluation_track: 'session',
+          created: true,
+        } });
       }
       if (name === 'submit_scheduled_walkin') {
         return Promise.resolve({ data: { checkin_id: 'walkin-receipt', checked_in_at: '2026-12-02T01:00:00Z', participant_id: 'p-walkin', session_id: payload.p_session, source: 'walk-in', created: true } });
@@ -302,10 +324,10 @@ test('Summit participant records and exports preserve Google Form categories', a
   const path = `${base}/${summitId}/participants`;
   const headers = { Authorization: 'Bearer admin' };
   participantRecords = [
-    { id: 'student', role_id: roleId, full_name: 'Sample Student', source: 'pre-reg',
-      participant_category: 'Computer Science Student' },
-    { id: 'other', role_id: alumniRoleId, full_name: 'Sample Guest', source: 'pre-reg',
-      participant_category: 'Other', participant_category_other: 'Community partner' },
+    { id: 'student', role_id: roleId, full_name: 'Zoe Student', source: 'pre-reg',
+      participant_category: 'Computer Science Student', metadata: { year_and_section: 'BSCS-3A' } },
+    { id: 'other', role_id: alumniRoleId, full_name: 'Alpha Guest', source: 'pre-reg',
+      participant_category: 'Other', participant_category_other: 'Community partner', metadata: { year_and_section: 'Alumni' } },
   ];
   try {
     assert.equal((await fetch(path)).status, 401);
@@ -327,9 +349,12 @@ test('Summit participant records and exports preserve Google Form categories', a
     const report = await fetch(`${base}/${summitId}/report/participants`, { headers });
     assert.equal(report.status, 200);
     const csv = await report.text();
+    assert.match(csv, /"Name","Email","Role","Section","Registration type"/);
     assert.match(csv, /"Participant category","Other category response"/);
+    assert.match(csv, /"BSCS-3A"/);
     assert.match(csv, /"Computer Science Student"/);
     assert.match(csv, /"Other","Community partner"/);
+    assert.ok(csv.indexOf('Alpha Guest') < csv.indexOf('Zoe Student'));
   } finally {
     participantRecords = undefined;
   }
@@ -666,7 +691,7 @@ test('dashboard reads registration, attendance, feedback and schedule data for t
   assert.equal(data.sessions[0].venue, 'Hall');
   const reads = scopedReads.slice(from);
   assert.deepEqual(new Set(reads.map(read => read.table)), new Set([
-    'event_roles', 'event_schedule', 'event_participants', 'event_checkins', 'event_session_feedback',
+    'event_roles', 'event_schedule', 'event_participants', 'event_checkins', 'event_session_feedback', 'event_evaluation_responses',
   ]));
   assert.ok(reads.every(read => read.value === eventId));
 });
@@ -1128,4 +1153,72 @@ test('feedback-analytics returns session templates and feedback responses for sc
   assert.equal(data.event.id, eventId);
   assert.ok(Array.isArray(data.sessions));
   assert.ok(Array.isArray(data.responses));
+});
+
+test('whole-event evaluation form toggles, serves exact Summit Google Form content, accepts saves, and submits responses', async () => {
+  const adminHeaders = { Authorization: 'Bearer admin', 'Content-Type': 'application/json' };
+  const formHeaders = { 'Content-Type': 'application/json', 'X-ZapRoll-Forms-Key': 'local-test-key' };
+  try {
+    // Closed by default -> 410
+    const closed = await fetch(`${base}/forms/${summitId}?type=event-evaluation`);
+    assert.equal(closed.status, 410);
+
+    // Organizer opens event evaluation
+    const opened = await fetch(`${base}/${summitId}/actions/evaluation-status`, {
+      method: 'POST', headers: adminHeaders, body: JSON.stringify({ open: true }),
+    });
+    assert.equal(opened.status, 200);
+    assert.equal((await opened.json()).data.evaluation_open, true);
+
+    // Public form serves exact 6 pages and 20 questions
+    const formRes = await fetch(`${base}/forms/${summitId}?type=event-evaluation`);
+    assert.equal(formRes.status, 200);
+    const { data: form } = await formRes.json();
+    assert.equal(form.type, 'event-evaluation');
+    assert.equal(form.title, 'CCS Summit 2026 – Evaluation Form');
+    assert.equal(form.pages.length, 6);
+    const totalQuestions = form.pages.reduce((sum, page) => sum + page.questions.length, 0);
+    assert.equal(totalQuestions, 20);
+
+    // Organizer can fetch and save the template (including anyOf/in branching showIf)
+    const getTpl = await fetch(`${base}/${summitId}/evaluation-template`, { headers: adminHeaders });
+    assert.equal(getTpl.status, 200);
+    const { data: tpl } = await getTpl.json();
+    const saveTpl = await fetch(`${base}/${summitId}/evaluation-template`, {
+      method: 'POST', headers: adminHeaders, body: JSON.stringify(tpl),
+    });
+    assert.equal(saveTpl.status, 200);
+
+    // Public submission calls submit_event_evaluation RPC
+    const submitRes = await fetch(`${base}/${summitId}/submissions/event-evaluation`, {
+      method: 'POST', headers: formHeaders,
+      body: JSON.stringify({
+        full_name: 'Dela Cruz, Juan M.',
+        student_number: '2026-0001',
+        program_section: 'BSIT-1A',
+        selected_day: 'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions',
+        selected_activity: 'CCS Summit Opening Morning Session (8:30AM - 12NN) (Auditorium)',
+        evaluation_track: 'session',
+        answers: {
+          session_program_flow: 5,
+          session_content_relevance: 5,
+          session_speaker_delivery: 4,
+          session_knowledge_takeaways: 5,
+          session_audio_visuals_venue: 4,
+        },
+      }),
+    });
+    assert.equal(submitRes.status, 201);
+    assert.equal(submission.name, 'submit_event_evaluation');
+
+    // CSV export works
+    const reportRes = await fetch(`${base}/${summitId}/report/event-evaluation`, { headers: adminHeaders });
+    assert.equal(reportRes.status, 200);
+    const csv = await reportRes.text();
+    assert.match(csv, /Full Name \(Last Name, First Name, M\.I\.\)/);
+    assert.match(csv, /Session: 1\. Program Flow & Pacing/);
+    assert.match(csv, /Competition: 5\. Overall Event Organization/);
+  } finally {
+    evaluationOpen = false;
+  }
 });

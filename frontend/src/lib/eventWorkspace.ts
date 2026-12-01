@@ -164,8 +164,29 @@ export type ScheduledFeedbackAnalytics = {
   responses: ScheduledFeedbackResponse[];
 };
 
-export type WorkspaceReportKind = 'participants' | 'attendance' | 'feedback' | 'student-colleges';
+export type WorkspaceReportKind = 'participants' | 'attendance' | 'feedback' | 'event-evaluation' | 'student-colleges';
 export type WorkspaceExportFormat = 'xlsx' | 'pdf';
+export type ParticipantExportStatus = 'all' | 'checked-in' | 'pre-reg' | 'walk-in';
+export type ParticipantExportFilters = {
+  sessionId?: string;
+  category?: string;
+  status?: ParticipantExportStatus;
+  roleId?: string;
+  section?: string;
+};
+
+function extractAttachmentFileName(headers?: Record<string, string>): string | null {
+  if (!headers) return null;
+  const headerKey = Object.keys(headers).find(k => k.toLowerCase() === 'content-disposition');
+  const raw = headerKey ? headers[headerKey] : '';
+  if (!raw) return null;
+  const utf8Match = raw.match(/filename\*=UTF-8''([^;]+)/i);
+  const quotedMatch = raw.match(/filename="([^"]+)"/i);
+  const bareMatch = raw.match(/filename=([^;\s]+)/i);
+  const candidate = utf8Match ? decodeURIComponent(utf8Match[1]) : (quotedMatch?.[1] || bareMatch?.[1] || '');
+  const clean = candidate.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^[_.-]+/, '');
+  return clean && /\.xlsx$/i.test(clean) ? clean : null;
+}
 
 export async function exportWorkspaceReport(
   eventId: string,
@@ -173,10 +194,15 @@ export async function exportWorkspaceReport(
   format: WorkspaceExportFormat,
   sessionId?: string,
   category?: string,
+  extra?: Omit<ParticipantExportFilters, 'sessionId' | 'category'>,
 ) {
   const parts = [`format=${encodeURIComponent(format === 'pdf' ? 'json' : 'xlsx')}`];
   if (sessionId) parts.push(`sessionId=${encodeURIComponent(sessionId)}`);
   if (category) parts.push(`category=${encodeURIComponent(category)}`);
+  if (extra?.status && extra.status !== 'all') parts.push(`status=${encodeURIComponent(extra.status)}`);
+  if (extra?.roleId) parts.push(`roleId=${encodeURIComponent(extra.roleId)}`);
+  const cleanSection = extra?.section?.trim();
+  if (cleanSection) parts.push(`section=${encodeURIComponent(cleanSection)}`);
   const query = `?${parts.join('&')}`;
 
   if (format === 'pdf') {
@@ -184,41 +210,61 @@ export async function exportWorkspaceReport(
       import('../utils/exportUtils'),
       workspaceRequest<import('../utils/exportUtils').WorkspaceReportTable>(`/${eventId}/report/${kind}${query}`),
     ]);
-    const fileBase = `zaproll-${kind}-${eventId}${sessionId ? `-${sessionId}` : ''}`;
-    await exportTableToPDF(table, fileBase);
+    const fallbackBase = `ZapRoll_${kind}${extra?.status && extra.status !== 'all' ? `_${extra.status}` : ''}`;
+    await exportTableToPDF(table, table.fileBase || fallbackBase);
     return;
   }
 
-  const { data: { session }, error } = await supabase.auth.getSession();
-  if (isAuthRetryableFetchError(error)) throw new Error('Could not reach the sign-in service. Try again in a moment.');
-  if (!session) throw new Error('Sign in to manage events.');
-
-  const [FileSystem, Sharing] = await Promise.all([
+  const [{ data: { session }, error }, FileSystem, Sharing] = await Promise.all([
+    supabase.auth.getSession(),
     import('expo-file-system/legacy'),
     import('expo-sharing'),
   ]);
-  if (!FileSystem.cacheDirectory || !(await Sharing.isAvailableAsync())) {
+  if (isAuthRetryableFetchError(error)) throw new Error('Could not reach the sign-in service. Try again in a moment.');
+  if (!session) throw new Error('Sign in to manage events.');
+
+  const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
+  if (!baseDir || !(await Sharing.isAvailableAsync())) {
     throw new Error('File sharing is unavailable on this device.');
   }
 
   const url = `${API_URL}/api/event-workspace/${eventId}/report/${kind}${query}`;
-  const uri = `${FileSystem.cacheDirectory}zaproll-${kind}-${eventId}${sessionId ? `-${sessionId}` : ''}.xlsx`;
-  let downloaded = await FileSystem.downloadAsync(url, uri, {
+  const tempUri = `${baseDir}zaproll_tmp_${Date.now()}.xlsx`;
+  let downloaded = await FileSystem.downloadAsync(url, tempUri, {
     headers: { Authorization: `Bearer ${session.access_token}` },
   });
   if (downloaded.status === 401) {
     const { data: refreshed } = await supabase.auth.refreshSession();
     if (refreshed.session?.access_token) {
-      downloaded = await FileSystem.downloadAsync(url, uri, {
+      downloaded = await FileSystem.downloadAsync(url, tempUri, {
         headers: { Authorization: `Bearer ${refreshed.session.access_token}` },
       });
     }
   }
   if (downloaded.status !== 200) {
+    await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
     throw new Error(`Could not export Excel report (HTTP ${downloaded.status}).`);
   }
-  await Sharing.shareAsync(downloaded.uri, {
+  const info = await FileSystem.getInfoAsync(downloaded.uri);
+  if (!info.exists || ('size' in info && typeof info.size === 'number' && info.size === 0)) {
+    await FileSystem.deleteAsync(downloaded.uri, { idempotent: true }).catch(() => {});
+    throw new Error('The exported Excel file was empty. Please try again.');
+  }
+
+  const serverFileName = extractAttachmentFileName(downloaded.headers);
+  let shareUri = downloaded.uri;
+  if (serverFileName) {
+    const namedUri = `${baseDir}${serverFileName}`;
+    if (namedUri !== downloaded.uri) {
+      await FileSystem.deleteAsync(namedUri, { idempotent: true }).catch(() => {});
+      await FileSystem.moveAsync({ from: downloaded.uri, to: namedUri });
+      shareUri = namedUri;
+    }
+  }
+
+  await Sharing.shareAsync(shareUri, {
     mimeType: summitWorkbookMime,
     UTI: 'org.openxmlformats.spreadsheetml.sheet',
+    dialogTitle: serverFileName ? `Share ${serverFileName}` : `Share ${kind} Excel report`,
   });
 }

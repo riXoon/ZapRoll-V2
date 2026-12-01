@@ -6,6 +6,7 @@ const auth = require('../middleware/authMiddleware');
 const { createRateLimiter } = require('../middleware/rateLimitMiddleware');
 const renderStudentCheckin = require('../views/studentCheckin');
 const { workbookType, categories: summitParticipantCategories, studentPrograms, parseSummitWorkbook } = require('../models/summitWorkbook');
+const { summitEvaluationTemplate } = require('../models/summitEvaluationTemplate');
 
 const router = express.Router();
 const publicReadLimiter = createRateLimiter({ windowMs: 60_000, max: 120, message: 'Too many requests. Please try again in a minute.' });
@@ -215,11 +216,12 @@ async function selectAdminSessions(id) {
   return response;
 }
 
-function deriveWalkinUrl(eventId, roles, sessions) {
-  const configured = formUrl(eventId, 'walk-in');
+function deriveEventFormUrl(eventId, type, roles, sessions) {
+  const configured = formUrl(eventId, type);
   if (configured) return configured;
   const candidate = sharedPreRegistrationUrl(roles, eventId)
     || sessions.find(session => session.attendance_url)?.attendance_url
+    || sessions.find(session => session.feedback_url)?.feedback_url
     || roles.find(role => role.registration_url)?.registration_url;
   if (!candidate || !URL.canParse(candidate)) return null;
   const parsed = new URL(candidate);
@@ -229,8 +231,16 @@ function deriveWalkinUrl(eventId, roles, sessions) {
   parsed.pathname = `${basePath.replace(/\/+$/, '')}/${eventId}`;
   parsed.search = '';
   parsed.hash = '';
-  parsed.searchParams.set('type', 'walk-in');
+  parsed.searchParams.set('type', type);
   return parsed.toString();
+}
+
+function deriveWalkinUrl(eventId, roles, sessions) {
+  return deriveEventFormUrl(eventId, 'walk-in', roles, sessions);
+}
+
+function deriveEvaluationUrl(eventId, roles, sessions) {
+  return deriveEventFormUrl(eventId, 'event-evaluation', roles, sessions);
 }
 
 async function walkinFormPayload(event) {
@@ -297,6 +307,36 @@ async function eventByIdWithWalkin(id) {
   return event;
 }
 
+async function eventByIdWithEvaluation(id) {
+  let response = await db.from('events').select(`${eventRegistrationFields},evaluation_open,evaluation_template`).eq('id', id).maybeSingle();
+  if (response.error?.code === '42703' && (response.error.message.includes('evaluation_template') || response.error.message.includes('evaluation_open'))) {
+    return { ...await eventById(id), evaluation_open: false, evaluation_template: null };
+  }
+  const event = await result(response);
+  if (!event) fail(404, 'Event not found.');
+  return event;
+}
+
+function eventEvaluationFormPayload(event) {
+  if (event.event_mode !== 'scheduled' || event.lifecycle === 'draft') fail(404, 'Event not found.');
+  if (event.lifecycle === 'archived') fail(410, 'This event is closed.');
+  if (!event.evaluation_open) fail(410, 'Evaluation form is closed.');
+  const template = event.evaluation_template || (event.id === summitId ? summitEvaluationTemplate : null);
+  if (!template) fail(404, 'Form not found.');
+  return {
+    id: event.id,
+    type: 'event-evaluation',
+    eventId: event.id,
+    eventName: event.name,
+    timezone: event.timezone,
+    evaluationOpen: true,
+    title: template.title,
+    pages: template.questions,
+    questions: template.questions,
+    template,
+  };
+}
+
 async function eventConfiguration(id, adminView = false) {
   const roleQuery = db.from('event_roles').select(adminView
     ? `${roleFields},registrations:event_participants(count)` : roleFields).eq('event_id', id);
@@ -313,11 +353,14 @@ async function eventConfiguration(id, adminView = false) {
   if (!adminView) return { roles, venues, sessions };
   const preRegistrationUrl = sharedPreRegistrationUrl(roles, id);
   const walkinUrl = deriveWalkinUrl(id, roles, sessions);
+  const evaluationUrl = deriveEvaluationUrl(id, roles, sessions);
   return {
     venues,
     pre_registration_url: preRegistrationUrl,
     walkin_url: walkinUrl,
     walkin_qr_url: formQr(walkinUrl, { eventId: id }),
+    evaluation_url: evaluationUrl,
+    evaluation_qr_url: formQr(evaluationUrl, { eventId: id }),
     roles: roles.map(role => ({
       ...role,
       qr_url: preRegistrationUrl ? null : formQr(role.registration_url, { eventId: id, roleId: role.id }),
@@ -412,6 +455,11 @@ router.get('/forms/:formId', publicReadLimiter, async (req, res) => {
     res.json({ data: await walkinFormPayload(event) });
     return;
   }
+  if (type === 'event-evaluation') {
+    const event = await eventByIdWithEvaluation(formId);
+    res.json({ data: eventEvaluationFormPayload(event) });
+    return;
+  }
   if (type === 'pre-registration') {
     let role = await result(db.from('event_roles').select('id,event_id,name,registration_capacity,registration_url,registration_template,required_fields')
       .eq('id', formId).maybeSingle());
@@ -481,6 +529,11 @@ router.get('/:id/config', publicReadLimiter, async (req, res) => {
     const event = await eventByIdWithWalkin(req.params.id);
     return res.json({ data: await walkinFormPayload(event) });
   }
+  if (req.query.form === 'event-evaluation') {
+    res.set('Cache-Control', 'no-store');
+    const event = await eventByIdWithEvaluation(req.params.id);
+    return res.json({ data: eventEvaluationFormPayload(event) });
+  }
   const event = await eventById(req.params.id);
   const preRegForm = req.query.form === 'pre-registration';
   res.set('Cache-Control', 'no-store');
@@ -536,7 +589,19 @@ router.get('/:id/config', publicReadLimiter, async (req, res) => {
 router.post('/:id/submissions/:action', async (req, res) => {
   confirmFormsIntegration(req);
   const { action, id } = req.params;
-  if (!['pre-registration', 'attendance', 'feedback', 'walk-in'].includes(action)) fail(404, 'Unknown submission type.');
+  if (!['pre-registration', 'attendance', 'feedback', 'walk-in', 'event-evaluation'].includes(action)) fail(404, 'Unknown submission type.');
+  if (action === 'event-evaluation') {
+    const response = await db.rpc('submit_event_evaluation', {
+      p_event: id, p_data: req.body || {},
+    });
+    if (response.error?.code === 'PGRST202') fail(503, 'Event evaluation submission requires the latest database migration.');
+    const data = await result(response);
+    const event = await eventById(id);
+    res.set('Cache-Control', 'no-store');
+    return res.status(data.created ? 201 : 200).json({
+      data: { ...data, event_name: event.name, timezone: event.timezone },
+    });
+  }
   const summitAttendance = action === 'attendance' && id.toLowerCase() === summitId;
   const { session_id: sessionId, session_ids: sessionIds, email, student_number: studentNumber, role_id: roleId, full_name: fullName, metadata, answers } = req.body || {};
   const studentCheckin = action === 'attendance' && studentNumber !== undefined;
@@ -741,9 +806,17 @@ router.route('/:id/student-checkin')
     }
   });
 
+const ADMIN_CACHE_TTL_MS = 60_000;
+const verifiedAdminCache = new Map();
+
 router.use(auth, async (req, res, next) => {
-  const profile = await result(db.from('admin_profiles').select('id').eq('id', req.user.id).maybeSingle());
-  if (!profile) fail(403, 'An admin profile is required.');
+  const useCache = process.env.NODE_ENV !== 'test';
+  const cachedExp = useCache ? verifiedAdminCache.get(req.user.id) : 0;
+  if (!cachedExp || cachedExp <= Date.now()) {
+    const profile = await result(db.from('admin_profiles').select('id').eq('id', req.user.id).maybeSingle());
+    if (!profile) fail(403, 'An admin profile is required.');
+    if (useCache) verifiedAdminCache.set(req.user.id, Date.now() + ADMIN_CACHE_TTL_MS);
+  }
   res.set('Cache-Control', 'no-store');
   next();
 });
@@ -781,7 +854,10 @@ router.post('/', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   const id = req.params.id;
-  let response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open`).eq('id', id).maybeSingle();
+  let response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open,evaluation_open`).eq('id', id).maybeSingle();
+  if (response.error?.code === '42703' && response.error.message.includes('evaluation_open')) {
+    response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open`).eq('id', id).maybeSingle();
+  }
   if (response.error?.code === '42703' && response.error.message.includes('walkin_open')) {
     response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity`).eq('id', id).maybeSingle();
   }
@@ -802,15 +878,21 @@ const questionTypes = new Set(['rating', 'text', 'choice', 'checkbox', 'likert',
 
 function validShowIf(showIf) {
   if (showIf === undefined) return true;
-  return Boolean(showIf) && typeof showIf === 'object' && !Array.isArray(showIf) &&
-    typeof showIf.questionId === 'string' && showIf.questionId.trim().length > 0 &&
-    typeof showIf.equals === 'string' && showIf.equals.trim().length > 0;
+  if (!showIf || typeof showIf !== 'object' || Array.isArray(showIf)) return false;
+  if (Array.isArray(showIf.anyOf)) {
+    return showIf.anyOf.length > 0 && showIf.anyOf.every(validShowIf);
+  }
+  if (typeof showIf.questionId !== 'string' || !showIf.questionId.trim()) return false;
+  if (typeof showIf.equals === 'string' && showIf.equals.trim().length > 0) return true;
+  if (Array.isArray(showIf.in) && showIf.in.length > 0 && showIf.in.every(v => typeof v === 'string' && v.trim().length > 0)) return true;
+  return false;
 }
 
 function readFormTemplate(body) {
   const { title, questions } = body || {};
   if (typeof title !== 'string' || !Array.isArray(questions) || !questions.length || questions.some(page =>
     typeof page?.id !== 'string' || typeof page.title !== 'string' || typeof page.description !== 'string' ||
+    !validShowIf(page.showIf) ||
     !Array.isArray(page.questions) || page.questions.some(question =>
       typeof question?.id !== 'string' || !questionTypes.has(question.type) || typeof question.label !== 'string' ||
       typeof question.required !== 'boolean' || !Array.isArray(question.statements) || !validShowIf(question.showIf)
@@ -841,6 +923,7 @@ router.post('/:id/roles/:roleId/pre-registration-template', async (req, res) => 
   if (url) update.registration_url = url;
   // Apply the unified pre-registration form template and shared link to all roles in this event
   await result(db.from('event_roles').update(update).eq('event_id', id));
+  sectionKeysCache.delete(id);
   res.json({ data: { ...template, formId: roleId, type: 'pre-registration', url, shared: !!url, appliedToAllRoles: true } });
 });
 
@@ -983,6 +1066,36 @@ router.post('/:id/walkin-template', async (req, res) => {
   res.json({ data: { ...template, formId: id, type: 'walk-in', url } });
 });
 
+router.get('/:id/evaluation-template', async (req, res) => {
+  const { id } = req.params;
+  const eventRes = await db.from('events').select('id,evaluation_template').eq('id', id).maybeSingle();
+  if (eventRes.error?.code === '42703' && eventRes.error.message.includes('evaluation_template')) {
+    await eventById(id);
+    return res.json({ data: id.toLowerCase() === summitId ? summitEvaluationTemplate : null });
+  }
+  const event = await result(eventRes);
+  if (!event) fail(404, 'Event not found.');
+  res.json({ data: event.evaluation_template ?? (id.toLowerCase() === summitId ? summitEvaluationTemplate : null) });
+});
+
+router.post('/:id/evaluation-template', async (req, res) => {
+  const { id } = req.params;
+  const template = readFormTemplate(req.body);
+  const event = await eventById(id);
+  if (event.event_mode !== 'scheduled' || event.lifecycle === 'archived') fail(409, 'This event cannot be edited here.');
+  const saved = await db.from('events').update({ evaluation_template: template }).eq('id', id).select('evaluation_template').maybeSingle();
+  if (saved.error?.code === '42703' && saved.error.message.includes('evaluation_template')) {
+    fail(503, 'Event evaluation form builder requires the latest database migration.');
+  }
+  await result(Promise.resolve(saved));
+  const [roles, sessions] = await Promise.all([
+    result(db.from('event_roles').select('id,registration_url').eq('event_id', id)),
+    result(db.from('event_schedule').select('id,attendance_url,feedback_url').eq('event_id', id)),
+  ]);
+  const url = deriveEvaluationUrl(id, roles, sessions);
+  res.json({ data: { ...template, formId: id, type: 'event-evaluation', url } });
+});
+
 for (const [type, form] of sessionForms) {
   const route = router.route(`/:id/sessions/:sessionId/${type}-template`);
   route.get(async (req, res) => {
@@ -1017,7 +1130,7 @@ router.get('/:id/dashboard', async (req, res) => {
   if (event.event_mode !== 'scheduled') fail(409, 'Use the historical analytics for this event.');
   const id = event.id;
   const forEvent = table => db.from(table).select('id', { count: 'exact', head: true }).eq('event_id', id);
-  const [roleRows, sessions, preRegistered, participants, attendance, feedback, recent, checkinPeople] = await Promise.all([
+  const [roleRows, sessions, preRegistered, participants, attendance, sessionFeedback, eventFeedback, recent, checkinPeople] = await Promise.all([
     result(db.from('event_roles').select('id,name,participants:event_participants(count)').eq('event_id', id).order('name')),
     result(db.from('event_schedule').select('id,title,starts_at,capacity,venue:event_venues(name),checkins:event_checkins(count),reservations:event_session_registrations(count)')
       .eq('event_id', id).order('starts_at')).catch(async err => {
@@ -1031,10 +1144,12 @@ router.get('/:id/dashboard', async (req, res) => {
     countRows(forEvent('event_participants')),
     countRows(forEvent('event_checkins')),
     countRows(forEvent('event_session_feedback')),
+    countRows(forEvent('event_evaluation_responses')).catch(() => 0),
     result(db.from('event_checkins').select('id,checked_in_at,participant:event_participants(full_name,role_id)')
       .eq('event_id', id).order('checked_in_at', { ascending: false }).limit(10)),
     readEventRows('event_checkins', 'id,participant_id', id).catch(() => []),
   ]);
+  const feedback = sessionFeedback + eventFeedback;
   const roles = roleRows.map(role => ({ id: role.id, name: role.name, count: role.participants?.[0]?.count ?? 0 }));
   const sessionCounts = sessions.map(session => ({
     id: session.id, title: session.title, venue: session.venue?.name,
@@ -1059,7 +1174,7 @@ router.get('/:id/feedback-analytics', async (req, res) => {
   const event = await eventById(req.params.id, 'id,name,event_mode,timezone');
   if (event.event_mode !== 'scheduled') fail(409, 'Use the historical analytics for this event.');
   const id = event.id;
-  const [sessions, roles, feedbackRows, participants] = await Promise.all([
+  const [sessions, roles, feedbackRows, participants, eventEvalRes, eventEvalRows] = await Promise.all([
     result(db.from('event_schedule')
       .select('id,title,starts_at,venue:event_venues(name),feedback_template')
       .eq('event_id', id)
@@ -1067,39 +1182,68 @@ router.get('/:id/feedback-analytics', async (req, res) => {
     result(db.from('event_roles').select('id,name').eq('event_id', id)),
     readEventRows('event_session_feedback', 'id,participant_id,session_id,submitted_at,answers', id),
     readEventRows('event_participants', 'id,full_name,email,role_id', id),
+    db.from('events').select('evaluation_template').eq('id', id).maybeSingle().catch(() => ({ data: null })),
+    readEventRows('event_evaluation_responses', 'id,full_name,student_number,program_section,selected_day,selected_activity,evaluation_track,submitted_at,answers', id).catch(() => []),
   ]);
+  const eventEvalTemplate = eventEvalRes?.data?.evaluation_template
+    || (id.toLowerCase() === summitId ? summitEvaluationTemplate : null);
   const roleById = new Map(roles.map(role => [role.id, role.name]));
   const personById = new Map(participants.map(person => [person.id, person]));
   const countsBySession = new Map();
   for (const row of feedbackRows) {
     countsBySession.set(row.session_id, (countsBySession.get(row.session_id) || 0) + 1);
   }
-  const responses = feedbackRows
-    .map(row => {
-      const person = personById.get(row.participant_id);
-      return {
-        id: row.id,
-        sessionId: row.session_id,
-        submittedAt: row.submitted_at,
-        fullName: person?.full_name || 'Anonymous',
-        email: person?.email || '',
-        role: person ? (roleById.get(person.role_id) || 'Participant') : 'Participant',
-        answers: row.answers && typeof row.answers === 'object' ? row.answers : {},
-      };
-    })
+  const sessionResponses = feedbackRows.map(row => {
+    const person = personById.get(row.participant_id);
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      submittedAt: row.submitted_at,
+      fullName: person?.full_name || 'Anonymous',
+      email: person?.email || '',
+      role: person ? (roleById.get(person.role_id) || 'Participant') : 'Participant',
+      answers: row.answers && typeof row.answers === 'object' ? row.answers : {},
+    };
+  });
+  const eventResponses = eventEvalRows.map(row => ({
+    id: row.id,
+    sessionId: '__event__',
+    submittedAt: row.submitted_at,
+    fullName: row.full_name || 'Anonymous',
+    email: row.student_number || '',
+    role: row.program_section || 'Participant',
+    answers: {
+      ...(row.answers && typeof row.answers === 'object' ? row.answers : {}),
+      ...(row.selected_day && { evaluation_day: row.selected_day }),
+      ...(row.selected_activity && { selected_activity: row.selected_activity }),
+    },
+  }));
+  const responses = [...sessionResponses, ...eventResponses]
     .sort((a, b) => Date.parse(b.submittedAt || '') - Date.parse(a.submittedAt || ''));
+
+  const mappedSessions = sessions.map(session => ({
+    id: session.id,
+    title: session.title,
+    startsAt: session.starts_at,
+    venue: session.venue?.name || '',
+    feedbackTemplate: session.feedback_template || null,
+    responseCount: countsBySession.get(session.id) || 0,
+  }));
+  if (eventEvalTemplate || eventResponses.length > 0) {
+    mappedSessions.unshift({
+      id: '__event__',
+      title: eventEvalTemplate?.title || 'Whole Event Evaluation',
+      startsAt: '',
+      venue: 'Whole Event',
+      feedbackTemplate: eventEvalTemplate,
+      responseCount: eventResponses.length,
+    });
+  }
 
   res.json({
     data: {
       event: { id: event.id, name: event.name, timezone: event.timezone },
-      sessions: sessions.map(session => ({
-        id: session.id,
-        title: session.title,
-        startsAt: session.starts_at,
-        venue: session.venue?.name || '',
-        feedbackTemplate: session.feedback_template || null,
-        responseCount: countsBySession.get(session.id) || 0,
-      })),
+      sessions: mappedSessions,
       responses,
     },
   });
@@ -1107,8 +1251,18 @@ router.get('/:id/feedback-analytics', async (req, res) => {
 
 router.post('/:id/actions/:action', async (req, res) => {
   const { id, action } = req.params;
-  if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'feedback-status', 'pre-reg-status', 'attendance-status', 'walkin-status', 'enable-registration-categories'].includes(action)) fail(404, 'Unknown event action.');
+  if (!['archive', 'publish', 'settings', 'role', 'venue', 'session', 'feedback-link', 'feedback-status', 'evaluation-status', 'pre-reg-status', 'attendance-status', 'walkin-status', 'enable-registration-categories'].includes(action)) fail(404, 'Unknown event action.');
   const data = { ...req.body };
+  if (action === 'evaluation-status') {
+    if (typeof data.open !== 'boolean') {
+      fail(400, 'Set event evaluation form to open or closed.');
+    }
+    const response = await db.rpc('set_scheduled_evaluation_open', {
+      p_event: id, p_open: data.open,
+    });
+    if (response.error?.code === 'PGRST202') fail(503, 'Event evaluation toggle requires the latest database migration.');
+    return res.json({ data: await result(response) });
+  }
   if (action === 'feedback-status') {
     if (!uuidPattern.test(data.session_id || '')) fail(400, 'Choose a valid session.');
     if (typeof data.open !== 'boolean') fail(400, 'Set evaluation form to open or closed.');
@@ -1198,16 +1352,19 @@ router.post('/:id/actions/:action', async (req, res) => {
   res.json({ data: saved });
 });
 
-async function readEventRows(table, columns, eventId) {
+async function readEventRows(table, columns, eventId, applyFilter, orderCol = 'id') {
+  const pageSize = 1000;
   const rows = [];
   let cursor;
   for (;;) {
-    let query = db.from(table).select(columns).eq('event_id', eventId).order('id').limit(500);
-    if (cursor) query = query.gt('id', cursor);
+    let query = db.from(table).select(columns).eq('event_id', eventId);
+    if (applyFilter) query = applyFilter(query);
+    query = query.order(orderCol).limit(pageSize);
+    if (cursor) query = query.gt(orderCol, cursor);
     const page = await result(query);
     rows.push(...page);
-    if (page.length < 500) return rows;
-    cursor = page.at(-1).id;
+    if (page.length < pageSize) return rows;
+    cursor = page.at(-1)[orderCol];
   }
 }
 
@@ -1385,18 +1542,70 @@ function csvCell(value) {
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
-function sendCsv(res, eventId, kind, columns, rows) {
-  res.attachment(`zaproll-${eventId}-${kind}.csv`).type('text/csv')
+function sendCsv(res, fileBase, columns, rows) {
+  res.set('Access-Control-Expose-Headers', 'Content-Disposition')
+    .attachment(`${fileBase}.csv`).type('text/csv')
     .send('\uFEFF' + [columns, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n'));
 }
 
-async function sendReport(res, req, event, kind, columns, rows, subtitle = '') {
+const illegalXmlChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+function sanitizeXlsxCell(cell) {
+  if (cell === null || cell === undefined) return '';
+  if (typeof cell === 'number') return Number.isFinite(cell) ? cell : '';
+  if (typeof cell === 'boolean') return cell;
+  return String(cell).replace(illegalXmlChars, '');
+}
+
+function sanitizeXlsxSheetName(raw) {
+  const cleaned = String(raw || '')
+    .replace(illegalXmlChars, '')
+    .replace(/[*?:\\/[\]]/g, ' ')
+    .replace(/^'+|'+$/g, '')
+    .trim()
+    .slice(0, 31)
+    .replace(/^'+|'+$/g, '')
+    .trim();
+  return cleaned || 'Report';
+}
+
+function sanitizeFileSegment(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '');
+}
+
+function buildReportFileBase(event, kind, fileParts = []) {
+  const eventSegment = sanitizeFileSegment(event?.name) || 'Event';
+  const cleanParts = fileParts.map(sanitizeFileSegment).filter(Boolean);
+  let segments;
+  if (kind === 'participants') {
+    segments = cleanParts.length > 0
+      ? [eventSegment, ...cleanParts]
+      : [eventSegment, 'All_Participants'];
+  } else {
+    const kindLabels = {
+      attendance: 'Attendance',
+      feedback: 'Feedback',
+      'event-evaluation': 'Event_Evaluation',
+      'student-colleges': 'Student_Colleges',
+    };
+    segments = [eventSegment, kindLabels[kind] || sanitizeFileSegment(kind) || 'Report', ...cleanParts];
+  }
+  return segments.join('_').slice(0, 120).replace(/_+$/g, '') || `ZapRoll_${kind}`;
+}
+
+async function sendReport(res, req, event, kind, columns, rows, subtitle = '', fileParts = []) {
   const format = typeof req.query.format === 'string' ? req.query.format.toLowerCase() : 'csv';
+  const fileBase = buildReportFileBase(event, kind, fileParts);
   if (format === 'json') {
     const labels = {
       participants: 'Participant Records',
       attendance: 'Attendance Report',
       feedback: 'Feedback Report',
+      'event-evaluation': 'Event Evaluation',
       'student-colleges': 'Student Counts by College',
     };
     return res.json({
@@ -1404,6 +1613,7 @@ async function sendReport(res, req, event, kind, columns, rows, subtitle = '') {
         title: labels[kind] || kind,
         subtitle,
         eventName: event.name,
+        fileBase,
         columns,
         rows: rows.map(row => row.map(cell => (cell ?? ''))),
       },
@@ -1413,25 +1623,75 @@ async function sendReport(res, req, event, kind, columns, rows, subtitle = '') {
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'ZapRoll';
     workbook.created = new Date();
-    const sheetName = (subtitle || kind).replace(/[*?:\\/[\]]/g, ' ').trim().slice(0, 31) || 'Report';
-    const sheet = workbook.addWorksheet(sheetName);
-    sheet.addRow(columns);
+    workbook.views = [{ x: 0, y: 0, width: 10000, height: 20000, firstSheet: 0, activeTab: 0, visibility: 'visible' }];
+    const sheetName = sanitizeXlsxSheetName(subtitle || kind);
+    const sheet = workbook.addWorksheet(sheetName, {
+      state: 'visible',
+      views: [{ state: 'normal', showGridLines: true, tabSelected: true }],
+      pageSetup: {
+        orientation: 'landscape',
+        horizontalDpi: 300,
+        verticalDpi: 300,
+      },
+    });
+    sheet.addRow(columns.map(sanitizeXlsxCell));
     const headerRow = sheet.getRow(1);
-    headerRow.font = { bold: true };
+    headerRow.font = { name: 'Calibri', size: 11, bold: true };
     for (const row of rows) {
-      sheet.addRow(row.map(cell => (cell ?? '')));
+      sheet.addRow(row.map(sanitizeXlsxCell));
     }
     sheet.columns.forEach((col, index) => {
-      const headerLen = String(columns[index] ?? '').length;
-      col.width = Math.min(48, Math.max(14, headerLen + 4));
+      let maxLen = String(columns[index] ?? '').length;
+      for (const row of rows) {
+        const cell = row[index];
+        if (cell !== null && cell !== undefined) {
+          const text = String(cell);
+          const longestLine = text.includes('\n')
+            ? Math.max(...text.split('\n').map(line => line.length))
+            : text.length;
+          if (longestLine > maxLen) maxLen = longestLine;
+        }
+      }
+      col.width = Math.min(60, Math.max(12, Math.ceil(maxLen * 1.15) + 4));
     });
     const buffer = await workbook.xlsx.writeBuffer();
-    res.attachment(`zaproll-${event.id}-${kind}.xlsx`)
+    res.set('Cache-Control', 'no-store')
+      .set('Access-Control-Expose-Headers', 'Content-Disposition')
+      .attachment(`${fileBase}.xlsx`)
       .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       .send(Buffer.from(buffer));
     return;
   }
-  return sendCsv(res, event.id, kind, columns, rows);
+  return sendCsv(res, fileBase, columns, rows);
+}
+
+function extractTemplateSectionKeys(roles) {
+  const keys = [];
+  const seen = new Set();
+  const addKey = key => {
+    if (typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(key) || seen.has(key)) return;
+    seen.add(key);
+    keys.push(key);
+  };
+  for (const role of roles || []) {
+    const sections = role?.registration_template?.questions;
+    if (!Array.isArray(sections)) continue;
+    for (const group of sections) {
+      const items = Array.isArray(group?.questions) ? group.questions : [group];
+      for (const q of items) {
+        if (!q || typeof q !== 'object' || q.type === 'header') continue;
+        const id = String(q.id || '');
+        const label = String(q.label || '');
+        if (/\bsection\b/i.test(label) || /section/i.test(id)) {
+          addKey(id);
+        }
+      }
+    }
+  }
+  for (const fallback of ['year_and_section', 'program_section', 'section', 'yearSection', 'year_section', 'q_walkin_section']) {
+    addKey(fallback);
+  }
+  return keys;
 }
 
 async function studentCollegeRows(eventId) {
@@ -1458,50 +1718,259 @@ async function studentCollegeRows(eventId) {
     .map(row => [row.college, row.preRegistered, row.walkIns, row.preRegistered + row.walkIns, row.attended, row.checkins]);
 }
 
+const SECTION_KEYS_CACHE_TTL_MS = 5 * 60_000;
+const sectionKeysCache = new Map();
+
+function getCachedSectionKeys(eventId) {
+  if (process.env.NODE_ENV === 'test') return null;
+  const entry = sectionKeysCache.get(eventId);
+  if (entry && entry.expiresAt > Date.now()) return entry.keys;
+  if (entry) sectionKeysCache.delete(eventId);
+  return null;
+}
+
+function setCachedSectionKeys(eventId, keys) {
+  if (process.env.NODE_ENV === 'test') return;
+  sectionKeysCache.set(eventId, { keys, expiresAt: Date.now() + SECTION_KEYS_CACHE_TTL_MS });
+}
+
 router.get('/:id/report/:kind', async (req, res) => {
-  const event = await eventById(req.params.id);
-  if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
+  const eventId = req.params.id;
   const { kind } = req.params;
+  if (!['student-colleges', 'event-evaluation', 'participants', 'attendance', 'feedback'].includes(kind)) {
+    const event = await eventById(eventId, 'id,event_mode');
+    if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
+    fail(404, 'Report not found.');
+  }
   if (kind === 'student-colleges') {
+    const [event, rows] = await Promise.all([
+      eventById(eventId, 'id,name,event_mode,timezone'),
+      studentCollegeRows(eventId),
+    ]);
+    if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
     return sendReport(res, req, event, kind,
       ['College', 'Pre-registered', 'Walk-ins', 'Total registrations', 'Unique attendees', 'Session check-ins'],
-      await studentCollegeRows(event.id));
+      rows);
   }
-  if (!['participants', 'attendance', 'feedback'].includes(kind)) fail(404, 'Report not found.');
+  if (kind === 'event-evaluation') {
+    const [event, evalRows] = await Promise.all([
+      eventById(eventId, 'id,name,event_mode,timezone'),
+      readEventRows(
+        'event_evaluation_responses',
+        'id,full_name,student_number,program_section,selected_day,selected_activity,evaluation_track,answers,submitted_at',
+        eventId,
+      ).catch(() => []),
+    ]);
+    if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
+    evalRows.sort((a, b) => Date.parse(a.submitted_at || '') - Date.parse(b.submitted_at || ''));
+    const evalCols = [
+      'Submitted at (UTC)',
+      'Full Name (Last Name, First Name, M.I.)',
+      'Student Number / ID',
+      'Program, Year & Section',
+      'Which day are you evaluating?',
+      'Activity / Seminar Attended',
+      'Evaluation Track',
+      'Role (Competition)',
+      'Session: 1. Program Flow & Pacing',
+      'Session: 2. Content & Relevance',
+      'Session: 3. Speaker / Host Delivery',
+      'Session: 4. Knowledge & Takeaways',
+      'Session: 5. Audio, Visuals & Venue',
+      'Session: Takeaway / Suggestion',
+      'Competition: 1. Guidelines & Mechanics',
+      'Competition: 2. Equipment, Network & Venue',
+      'Competition: 3. Fairness & Facilitation',
+      'Competition: 4. Time Allocation',
+      'Competition: 5. Overall Event Organization',
+      'Competition: Issues / Suggestions',
+    ];
+    const mapped = evalRows.map(row => {
+      const a = row.answers && typeof row.answers === 'object' ? row.answers : {};
+      return [
+        row.submitted_at,
+        row.full_name,
+        row.student_number,
+        row.program_section,
+        row.selected_day,
+        row.selected_activity,
+        row.evaluation_track,
+        a.competition_role ?? '',
+        a.session_program_flow ?? '',
+        a.session_content_relevance ?? '',
+        a.session_speaker_delivery ?? '',
+        a.session_knowledge_takeaways ?? '',
+        a.session_audio_visuals_venue ?? '',
+        a.session_takeaway_suggestion ?? '',
+        a.competition_guidelines_mechanics ?? '',
+        a.competition_equipment_network_venue ?? '',
+        a.competition_fairness_facilitation ?? '',
+        a.competition_time_allocation ?? '',
+        a.competition_overall_organization ?? '',
+        a.competition_issues_suggestions ?? '',
+      ];
+    });
+    return sendReport(res, req, event, kind, evalCols, mapped, 'Whole Event Evaluation');
+  }
   const filter = req.query.sessionId;
-  const summit = event.id === summitId;
+  const summit = eventId.toLowerCase() === summitId;
   const category = req.query.category;
+  const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : 'all';
+  if (!['all', 'checked-in', 'pre-reg', 'walk-in'].includes(rawStatus)) {
+    fail(400, 'Choose a valid attendance status filter.');
+  }
+  const roleIdFilter = typeof req.query.roleId === 'string' && req.query.roleId.trim() ? req.query.roleId.trim() : undefined;
+  const sectionQuery = typeof req.query.section === 'string' && req.query.section.trim() ? req.query.section.trim() : undefined;
   if (category !== undefined && (!summit || !summitParticipantCategories.includes(category))) {
     fail(400, 'Choose a participant category for this event.');
   }
-  const activity = kind === 'attendance'
-    ? await readEventRows('event_checkins', 'id,participant_id,session_id,checked_in_at', event.id)
-    : kind === 'feedback'
-      ? await readEventRows('event_session_feedback', 'id,participant_id,session_id,submitted_at,answers', event.id)
-      : [];
-  const { roles, venues, sessions } = await eventConfiguration(event.id);
+  const sessionFilter = filter ? query => query.eq('session_id', filter) : undefined;
+  const cachedSectionKeys = getCachedSectionKeys(eventId);
+  const participantFieldsFor = keys => {
+    const secFields = keys.map((key, idx) => `sec_${idx}:metadata->>${key}`).join(',');
+    return `id,full_name,email,role_id,source,created_at,${secFields}${summit ? `,${participantCategoryFields}` : ''}`;
+  };
+  const participantDbFilter = process.env.NODE_ENV !== 'test' && (category !== undefined || roleIdFilter || rawStatus === 'walk-in')
+    ? query => {
+        let q = query;
+        if (category !== undefined) q = q.ilike(participantCategoryPath, category);
+        if (roleIdFilter) q = q.eq('role_id', roleIdFilter);
+        if (rawStatus === 'walk-in') q = q.eq('source', 'walk-in');
+        return q;
+      }
+    : undefined;
+
+  // Run all independent Supabase queries in ONE parallel batch (1 RTT when section keys are cached).
+  const [event, activity, config, sessionRegs, roleTemplates, prefetchedPeople, participantCheckins] = await Promise.all([
+    eventById(eventId, 'id,name,event_mode,timezone'),
+    kind === 'attendance'
+      ? readEventRows('event_checkins', 'id,participant_id,session_id,checked_in_at', eventId, sessionFilter)
+      : kind === 'feedback'
+        ? readEventRows('event_session_feedback', 'id,participant_id,session_id,submitted_at,answers', eventId, sessionFilter)
+        : Promise.resolve([]),
+    kind === 'participants'
+      ? Promise.all([
+          result(db.from('event_roles').select(cachedSectionKeys ? 'id,name' : 'id,name,registration_template').eq('event_id', eventId)),
+          filter
+            ? result(db.from('event_schedule').select('id,title').eq('event_id', eventId).eq('id', filter).maybeSingle())
+                .then(session => (session ? [session] : []))
+            : Promise.resolve([]),
+        ]).then(([roles, sessions]) => ({ roles, venues: [], sessions }))
+      : eventConfiguration(eventId),
+    kind === 'participants' && filter
+      ? readEventRows('event_session_registrations', 'participant_id,session_id', eventId, sessionFilter, 'participant_id').catch(() => [])
+      : Promise.resolve([]),
+    kind !== 'participants' && !cachedSectionKeys
+      ? result(db.from('event_roles').select('id,registration_template').eq('event_id', eventId)).catch(() => [])
+      : Promise.resolve([]),
+    cachedSectionKeys
+      ? readEventRows('event_participants', participantFieldsFor(cachedSectionKeys), eventId, participantDbFilter)
+      : Promise.resolve(null),
+    kind === 'participants'
+      ? readEventRows('event_checkins', 'id,participant_id,session_id', eventId, sessionFilter).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
+
+  const { roles, venues, sessions } = config;
   const filteredSession = filter ? sessions.find(session => session.id === filter) : null;
   if (filter && !filteredSession) fail(400, 'Choose a session for this event.');
-  const allPeople = await readEventRows('event_participants',
-    'id,full_name,email,role_id,source,created_at' + (summit ? `,${participantCategoryFields}` : ''), event.id);
-  const people = category !== undefined
-    ? allPeople.filter(person => (person.participant_category || '').trim().toLowerCase() === category.toLowerCase())
-    : allPeople;
+  const filteredRole = roleIdFilter ? roles.find(role => role.id === roleIdFilter) : null;
+  if (roleIdFilter && !filteredRole) fail(400, 'Choose a valid role for this event.');
+
+  const sectionKeys = cachedSectionKeys || extractTemplateSectionKeys(kind === 'participants' ? roles : roleTemplates);
+  if (!cachedSectionKeys) setCachedSectionKeys(eventId, sectionKeys);
+
+  const allPeople = prefetchedPeople ?? await readEventRows(
+    'event_participants',
+    participantFieldsFor(sectionKeys),
+    event.id,
+    participantDbFilter,
+  );
+  const participantSection = person => {
+    for (let i = 0; i < sectionKeys.length; i++) {
+      const projected = person?.[`sec_${i}`];
+      if (projected !== null && projected !== undefined && String(projected).trim() !== '') {
+        return String(projected).trim();
+      }
+    }
+    const meta = person?.metadata && typeof person.metadata === 'object' ? person.metadata : {};
+    for (const key of sectionKeys) {
+      const val = meta[key] ?? person?.[key];
+      if (val !== null && val !== undefined && String(val).trim() !== '') {
+        return String(val).trim();
+      }
+    }
+    return '';
+  };
+  const sectionNeedle = sectionQuery ? sectionQuery.toLowerCase() : '';
+  const people = allPeople.filter(person => {
+    if (category !== undefined && (person.participant_category || '').trim().toLowerCase() !== category.toLowerCase()) {
+      return false;
+    }
+    if (roleIdFilter && person.role_id !== roleIdFilter) {
+      return false;
+    }
+    if (sectionNeedle && !participantSection(person).toLowerCase().includes(sectionNeedle)) {
+      return false;
+    }
+    return true;
+  });
+  const comparePeopleAlphabetically = (a, b) => {
+    const nameComp = String(a?.full_name || '').trim().localeCompare(
+      String(b?.full_name || '').trim(),
+      undefined,
+      { sensitivity: 'base', numeric: true },
+    );
+    if (nameComp !== 0) return nameComp;
+    const secComp = participantSection(a).localeCompare(
+      participantSection(b),
+      undefined,
+      { sensitivity: 'base', numeric: true },
+    );
+    if (secComp !== 0) return secComp;
+    return String(a?.email || '').localeCompare(String(b?.email || ''), undefined, { sensitivity: 'base' });
+  };
   const roleById = new Map(roles.map(role => role.name ? [role.id, role.name] : [role.id, '']));
-  const identity = person => [person.full_name, person.email, roleById.get(person.role_id), person.source];
-  const columns = ['Name', 'Email', 'Role', 'Registration type'];
+  const identity = person => [
+    person.full_name,
+    person.email,
+    roleById.get(person.role_id),
+    participantSection(person),
+    person.source,
+  ];
+  const columns = ['Name', 'Email', 'Role', 'Section', 'Registration type'];
   let rows;
   if (kind === 'participants') {
+    const checkedInIds = new Set(
+      participantCheckins
+        .filter(c => !filter || c.session_id === filter)
+        .map(c => c.participant_id),
+    );
     let scopedPeople = people;
     if (filter) {
-      const sessionRegs = await readEventRows('event_session_registrations', 'id,participant_id,session_id', event.id).catch(() => []);
       const allowedIds = new Set(sessionRegs.filter(r => r.session_id === filter).map(r => r.participant_id));
+      for (const id of checkedInIds) allowedIds.add(id);
       scopedPeople = people.filter(person => allowedIds.has(person.id));
     }
-    columns.push('Registered at (UTC)');
+    if (rawStatus === 'checked-in') {
+      scopedPeople = scopedPeople.filter(person => checkedInIds.has(person.id));
+    } else if (rawStatus === 'pre-reg') {
+      scopedPeople = scopedPeople.filter(person => {
+        const src = String(person.source || '').toLowerCase();
+        return !checkedInIds.has(person.id) && !src.includes('walk');
+      });
+    } else if (rawStatus === 'walk-in') {
+      scopedPeople = scopedPeople.filter(person => String(person.source || '').toLowerCase().includes('walk'));
+    }
+    scopedPeople = [...scopedPeople].sort(comparePeopleAlphabetically);
+    columns.push('Attendance status', 'Registered at (UTC)');
     if (summit) columns.push('Participant category', 'Other category response');
     rows = scopedPeople.map(person => [
-      ...identity(person), person.created_at,
+      ...identity(person),
+      checkedInIds.has(person.id) ? 'Checked in' : 'Pre-registered',
+      person.created_at,
       ...(summit ? [person.participant_category, person.participant_category_other] : []),
     ]);
   } else {
@@ -1512,17 +1981,30 @@ router.get('/:id/report/:kind', async (req, res) => {
     columns.push('Event day', 'Session', 'Venue');
     columns.push(...(kind === 'attendance' ? ['Checked in at (UTC)'] : ['Submitted at (UTC)', 'Answers']));
     if (summit) columns.push('Participant category');
-    rows = activity.filter(row => (!filter || row.session_id === filter) && personById.has(row.participant_id)).map(row => {
-      const session = sessionById.get(row.session_id);
-      const person = personById.get(row.participant_id);
-      return [...identity(person), day.format(new Date(session.starts_at)),
-        session.title, venueById.get(session.venue_id),
-        ...(kind === 'attendance' ? [row.checked_in_at] : [row.submitted_at, JSON.stringify(row.answers)]),
-        ...(summit ? [person.participant_category] : [])];
-    });
+    rows = activity
+      .filter(row => (!filter || row.session_id === filter) && personById.has(row.participant_id))
+      .sort((a, b) => {
+        const personComp = comparePeopleAlphabetically(personById.get(a.participant_id), personById.get(b.participant_id));
+        if (personComp !== 0) return personComp;
+        return String(a.checked_in_at || a.submitted_at || '').localeCompare(String(b.checked_in_at || b.submitted_at || ''));
+      })
+      .map(row => {
+        const session = sessionById.get(row.session_id);
+        const person = personById.get(row.participant_id);
+        return [...identity(person), day.format(new Date(session.starts_at)),
+          session.title, venueById.get(session.venue_id),
+          ...(kind === 'attendance' ? [row.checked_in_at] : [row.submitted_at, JSON.stringify(row.answers)]),
+          ...(summit ? [person.participant_category] : [])];
+      });
   }
-  const subtitleParts = [filteredSession?.title, category].filter(Boolean);
-  await sendReport(res, req, event, kind, columns, rows, subtitleParts.join(' · '));
+  const statusLabel =
+    rawStatus === 'checked-in' ? 'Checked-In'
+      : rawStatus === 'pre-reg' ? 'Pre-Registered'
+        : rawStatus === 'walk-in' ? 'Walk-In'
+          : '';
+  const subtitleParts = [filteredSession?.title, statusLabel, category, filteredRole?.name, sectionQuery].filter(Boolean);
+  const fileParts = [statusLabel, filteredSession?.title, category, filteredRole?.name, sectionQuery].filter(Boolean);
+  await sendReport(res, req, event, kind, columns, rows, subtitleParts.join(' · '), fileParts);
 });
 
 module.exports = router;

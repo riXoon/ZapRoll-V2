@@ -5,9 +5,10 @@ import { useFocusEffect, type NavigationProp, type ParamListBase } from '@react-
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowRight, BarChart3, CalendarDays, ChevronRight, ClipboardCheck, Download, HelpCircle, LogOut, SlidersHorizontal, Star, UserPlus, Users, X, type LucideIcon } from 'lucide-react-native';
 import { BrandMark, EventBanner, eventLayout, touchHitSlop } from '../components/eventLayout';
+import { ExportFormatModal } from '../components/ExportFormatModal';
 import { supabase } from '../lib/supabase';
 import { TourTarget, useAppTour } from '../lib/appTour';
-import { getCachedWorkspace, workspaceRequest, type ScheduledDashboard } from '../lib/eventWorkspace';
+import { getCachedWorkspace, workspaceRequest, type ParticipantExportFilters, type ScheduledDashboard } from '../lib/eventWorkspace';
 import type { SelectedEvent } from '../lib/eventSelection';
 
 type Session = ScheduledDashboard['sessions'][number];
@@ -230,24 +231,34 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
     return { name: venueName, sessions: group.length, capacity: cap, count: checked, fill, peak };
   }).sort((a, b) => b.fill - a.fill || b.count - a.count);
 
+  const [exportPromptKind, setExportPromptKind] = useState<'participants' | 'attendance' | 'feedback' | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null);
+
   const exportCsv = (kind: 'participants' | 'attendance' | 'feedback') => {
     if (exportingKind) return;
-    const run = async (format: 'xlsx' | 'pdf') => {
-      setExportingKind(kind);
-      try {
-        const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
-        await exportWorkspaceReport(event.id, kind, format, exportSessionId || undefined);
-      } catch (cause) {
-        Alert.alert('Export failed', cause instanceof Error ? cause.message : 'Could not export report.');
-      } finally {
-        setExportingKind(null);
-      }
-    };
-    Alert.alert('Export Format', 'Choose a file format to export.', [
-      { text: 'Excel (.xlsx)', onPress: () => void run('xlsx') },
-      { text: 'PDF (.pdf)', onPress: () => void run('pdf') },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+    setExportPromptKind(kind);
+  };
+
+  const runExport = async (format: 'xlsx' | 'pdf', chosenFilters?: ParticipantExportFilters) => {
+    if (!exportPromptKind || exportingKind) return;
+    const kind = exportPromptKind;
+    setExportingKind(kind);
+    setExportingFormat(format);
+    try {
+      const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
+      const effectiveSessionId = chosenFilters ? chosenFilters.sessionId : (exportSessionId || undefined);
+      await exportWorkspaceReport(event.id, kind, format, effectiveSessionId, chosenFilters?.category, {
+        status: chosenFilters?.status,
+        roleId: chosenFilters?.roleId,
+        section: chosenFilters?.section,
+      });
+    } catch (cause) {
+      Alert.alert('Export failed', cause instanceof Error ? cause.message : 'Could not export report.');
+    } finally {
+      setExportingKind(null);
+      setExportingFormat(null);
+      setExportPromptKind(null);
+    }
   };
 
   const preRegShare = dashboard && typeof dashboard.reservedSeats === 'number' && dashboard.reservedSeats > 0
@@ -912,6 +923,41 @@ export default function EventOverviewScreen({ navigation, event, mode }: Overvie
         );
       })()}
     </ScrollView>
+    <ExportFormatModal
+      visible={!!exportPromptKind}
+      title={
+        exportPromptKind === 'participants'
+          ? 'Export Participant Records'
+          : exportPromptKind === 'attendance'
+            ? 'Export Attendance Report'
+            : exportPromptKind === 'feedback'
+              ? 'Export Feedback Report'
+              : 'Export Report'
+      }
+      subtitle={
+        exportPromptKind === 'participants'
+          ? 'Students are sorted alphabetically with their sections included.'
+          : 'Choose a file format to download and share.'
+      }
+      contextBadge={
+        exportPromptKind !== 'participants' && exportSessionId
+          ? sessions.find(s => s.id === exportSessionId)?.title
+          : undefined
+      }
+      filterConfig={
+        exportPromptKind === 'participants'
+          ? {
+              sessions: sessions.map(s => ({ id: s.id, title: s.title })),
+              roles: (dashboard?.roles ?? []).map(r => ({ id: r.id, name: r.name })),
+              initial: { sessionId: exportSessionId || undefined },
+            }
+          : undefined
+      }
+      busy={!!exportingKind}
+      loadingFormat={exportingFormat}
+      onSelect={(format, chosenFilters) => void runExport(format, chosenFilters)}
+      onClose={() => { if (!exportingKind) setExportPromptKind(null); }}
+    />
   </View>;
 }
 

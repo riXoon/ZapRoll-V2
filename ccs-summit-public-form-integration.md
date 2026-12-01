@@ -110,5 +110,6 @@ Schema reference: [Custom Summit registration migration](supabase/migrations/202
 
 - **Per-session attendance QR (`/forms/{sessionId}?type=attendance`):** Uses `event_schedule` + `submit_summit_session_attendance` (requiring a roster entry in `event_session_registrations`).
 - **Single event-wide Walk-in QR (`/forms/{eventId}?type=walk-in`):** Uses `events.walkin_open`, currently open `event_schedule` rows, and `submit_scheduled_walkin` (creates/reuses a `walk-in` participant and checks them in atomically).
+- **Single event-wide Evaluation QR (`/forms/{eventId}?type=event-evaluation`):** Uses `events.evaluation_open`, `events.evaluation_template`, and `submit_event_evaluation`. See [CCS Summit evaluation form integration guide](ccs-summit-evaluation-form-integration.md).
 
 See the full direct-Supabase queries, RPC payloads, and error tables in [CCS Summit attendance & walk-in integration guide](ccs-summit-attendance-form-integration.md).
