@@ -486,10 +486,12 @@ export default function ScheduledAnalyticsDetailScreen({ navigation, route }: an
         subtitle={
           exportPromptKind === 'participants'
             ? 'Students are sorted alphabetically with their sections included.'
-            : 'Choose a file format to download and share.'
+            : exportPromptKind === 'feedback'
+              ? 'Export respondents from a specific session or all sessions.'
+              : 'Choose a file format to download and share.'
         }
         contextBadge={
-          exportPromptKind !== 'participants' && exportSessionId
+          exportPromptKind !== 'participants' && exportPromptKind !== 'feedback' && exportSessionId
             ? sessions.find(s => s.id === exportSessionId)?.title
             : undefined
         }
@@ -500,7 +502,17 @@ export default function ScheduledAnalyticsDetailScreen({ navigation, route }: an
                 roles: (dashboard?.roles ?? []).map(r => ({ id: r.id, name: r.name })),
                 initial: { sessionId: exportSessionId || undefined },
               }
-            : undefined
+            : exportPromptKind === 'feedback'
+              ? {
+                  sessions: sessions.map(s => ({ id: s.id, title: s.title })),
+                  initial: { sessionId: exportSessionId || undefined },
+                  showStatus: false,
+                  showSection: false,
+                  sessionLabel: 'Session',
+                  allSessionsLabel: 'All sessions',
+                  defaultBadge: 'All sessions',
+                }
+              : undefined
         }
         busy={!!exportingKind}
         loadingFormat={exportingFormat}

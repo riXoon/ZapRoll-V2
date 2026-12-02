@@ -173,6 +173,7 @@ export type ParticipantExportFilters = {
   status?: ParticipantExportStatus;
   roleId?: string;
   section?: string;
+  activity?: string;
 };
 
 function extractAttachmentFileName(headers?: Record<string, string>): string | null {
@@ -203,6 +204,8 @@ export async function exportWorkspaceReport(
   if (extra?.roleId) parts.push(`roleId=${encodeURIComponent(extra.roleId)}`);
   const cleanSection = extra?.section?.trim();
   if (cleanSection) parts.push(`section=${encodeURIComponent(cleanSection)}`);
+  const cleanActivity = extra?.activity?.trim();
+  if (cleanActivity) parts.push(`activity=${encodeURIComponent(cleanActivity)}`);
   const query = `?${parts.join('&')}`;
 
   if (format === 'pdf') {

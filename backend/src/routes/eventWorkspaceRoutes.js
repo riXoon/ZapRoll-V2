@@ -243,6 +243,17 @@ function deriveEvaluationUrl(eventId, roles, sessions) {
   return deriveEventFormUrl(eventId, 'event-evaluation', roles, sessions);
 }
 
+function localDateKey(value, timezone) {
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone || 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(parsed);
+}
+
 async function walkinFormPayload(event) {
   if (event.event_mode !== 'scheduled' || event.lifecycle === 'draft') fail(404, 'Event not found.');
   if (event.lifecycle === 'archived') fail(410, 'This event is closed.');
@@ -255,21 +266,42 @@ async function walkinFormPayload(event) {
       .select(sessionFields + override + ',checkins:event_checkins(count)')
       .eq('event_id', event.id).order('starts_at')),
   ]);
+  const timezone = event.timezone || 'Asia/Manila';
   const venueNames = new Map(venues.map(venue => [venue.id, venue.name]));
   const now = Date.now();
+  const todayKey = localDateKey(new Date(now), timezone);
+  const scheduledDays = [...new Set(
+    sessions.map(session => localDateKey(session.starts_at, timezone)).filter(Boolean),
+  )].sort();
+  const dayNumberByDate = new Map(scheduledDays.map((date, index) => [date, index + 1]));
+  const todayDayNumber = todayKey ? dayNumberByDate.get(todayKey) ?? null : null;
+  const currentDay = todayDayNumber
+    ? { number: todayDayNumber, date: todayKey, label: `Day ${todayDayNumber}` }
+    : null;
+
   const openSessions = sessions
-    .filter(session => session.attendance_open_override
-      ?? (now >= Date.parse(session.checkin_opens_at) && now < Date.parse(session.ends_at)))
+    .filter(session => {
+      const isOpen = session.attendance_open_override
+        ?? (now >= Date.parse(session.checkin_opens_at) && now < Date.parse(session.ends_at));
+      if (!isOpen) return false;
+      const sessionEndDay = localDateKey(session.ends_at || session.starts_at, timezone);
+      return !(todayKey && sessionEndDay && sessionEndDay < todayKey);
+    })
     .map(session => {
       const checkedIn = session.checkins?.[0]?.count ?? 0;
       const capacity = session.capacity ?? 0;
       const remainingSeats = Math.max(0, capacity - checkedIn);
+      const sessionDate = localDateKey(session.starts_at, timezone);
+      const dayNumber = sessionDate ? dayNumberByDate.get(sessionDate) ?? null : null;
       return {
         id: session.id,
         title: session.title,
         venue: venueNames.get(session.venue_id) || null,
         startsAt: session.starts_at,
         endsAt: session.ends_at,
+        date: sessionDate,
+        dayNumber,
+        dayLabel: dayNumber ? `Day ${dayNumber}` : null,
         capacity,
         checkedIn,
         remainingSeats,
@@ -281,8 +313,10 @@ async function walkinFormPayload(event) {
     type: 'walk-in',
     eventId: event.id,
     eventName: event.name,
-    timezone: event.timezone,
+    timezone,
     walkinOpen: true,
+    currentDay,
+    requireSessionSelection: openSessions.length > 1,
     sessions: openSessions,
     roles,
     ...(event.walkin_template && {
@@ -852,21 +886,46 @@ router.post('/', async (req, res) => {
   res.status(201).json({ data: saved });
 });
 
+function extractEvaluationActivities(template) {
+  const activities = [];
+  const seen = new Set();
+  const pages = Array.isArray(template?.questions) ? template.questions : [];
+  for (const page of pages) {
+    const items = Array.isArray(page?.questions) ? page.questions : [page];
+    for (const q of items) {
+      if (!q || typeof q !== 'object' || !Array.isArray(q.options)) continue;
+      if (!/(activity|seminar|session)/i.test(String(q.id || ''))) continue;
+      for (const opt of q.options) {
+        const clean = typeof opt === 'string' ? opt.trim() : '';
+        if (clean && !seen.has(clean.toLowerCase())) {
+          seen.add(clean.toLowerCase());
+          activities.push(clean);
+        }
+      }
+    }
+  }
+  return activities;
+}
+
 router.get('/:id', async (req, res) => {
   const id = req.params.id;
-  let response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open,evaluation_open`).eq('id', id).maybeSingle();
-  if (response.error?.code === '42703' && response.error.message.includes('evaluation_open')) {
+  let response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open,evaluation_open,evaluation_template`).eq('id', id).maybeSingle();
+  if (response.error?.code === '42703' && (response.error.message.includes('evaluation_open') || response.error.message.includes('evaluation_template'))) {
     response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity,walkin_open`).eq('id', id).maybeSingle();
   }
   if (response.error?.code === '42703' && response.error.message.includes('walkin_open')) {
     response = await db.from('events').select(`${eventRegistrationFields},shared_venue_capacity`).eq('id', id).maybeSingle();
   }
-  const event = response.error?.code === '42703' && response.error.message.includes('shared_venue_capacity')
+  const rawEvent = response.error?.code === '42703' && response.error.message.includes('shared_venue_capacity')
     ? await eventById(id) : await result(response);
-  if (!event) fail(404, 'Event not found.');
+  if (!rawEvent) fail(404, 'Event not found.');
+  const { evaluation_template: evalTemplate, ...event } = rawEvent;
+  const effectiveEvalTemplate = evalTemplate || (event.id === summitId ? summitEvaluationTemplate : null);
+  const evaluationActivities = extractEvaluationActivities(effectiveEvalTemplate);
   res.json({ data: {
     event,
     ...await eventConfiguration(event.id, true),
+    ...(evaluationActivities.length > 0 && { evaluation_activities: evaluationActivities }),
     ...(event.id === summitId && {
       google_forms_registration_url: summitGoogleForm,
       registration_categories: summitParticipantCategories,
@@ -1753,6 +1812,9 @@ router.get('/:id/report/:kind', async (req, res) => {
       rows);
   }
   if (kind === 'event-evaluation') {
+    const activityFilter = typeof req.query.activity === 'string' && req.query.activity.trim()
+      ? req.query.activity.trim()
+      : undefined;
     const [event, evalRows] = await Promise.all([
       eventById(eventId, 'id,name,event_mode,timezone'),
       readEventRows(
@@ -1762,7 +1824,10 @@ router.get('/:id/report/:kind', async (req, res) => {
       ).catch(() => []),
     ]);
     if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
-    evalRows.sort((a, b) => Date.parse(a.submitted_at || '') - Date.parse(b.submitted_at || ''));
+    const filteredEvalRows = activityFilter
+      ? evalRows.filter(row => String(row.selected_activity || '').trim().toLowerCase() === activityFilter.toLowerCase())
+      : evalRows;
+    filteredEvalRows.sort((a, b) => Date.parse(a.submitted_at || '') - Date.parse(b.submitted_at || ''));
     const evalCols = [
       'Submitted at (UTC)',
       'Full Name (Last Name, First Name, M.I.)',
@@ -1785,7 +1850,7 @@ router.get('/:id/report/:kind', async (req, res) => {
       'Competition: 5. Overall Event Organization',
       'Competition: Issues / Suggestions',
     ];
-    const mapped = evalRows.map(row => {
+    const mapped = filteredEvalRows.map(row => {
       const a = row.answers && typeof row.answers === 'object' ? row.answers : {};
       return [
         row.submitted_at,
@@ -1810,7 +1875,16 @@ router.get('/:id/report/:kind', async (req, res) => {
         a.competition_issues_suggestions ?? '',
       ];
     });
-    return sendReport(res, req, event, kind, evalCols, mapped, 'Whole Event Evaluation');
+    return sendReport(
+      res,
+      req,
+      event,
+      kind,
+      evalCols,
+      mapped,
+      activityFilter || 'Whole Event Evaluation',
+      activityFilter ? [activityFilter] : [],
+    );
   }
   const filter = req.query.sessionId;
   const summit = eventId.toLowerCase() === summitId;
@@ -1828,7 +1902,7 @@ router.get('/:id/report/:kind', async (req, res) => {
   const cachedSectionKeys = getCachedSectionKeys(eventId);
   const participantFieldsFor = keys => {
     const secFields = keys.map((key, idx) => `sec_${idx}:metadata->>${key}`).join(',');
-    return `id,full_name,email,role_id,source,created_at,${secFields}${summit ? `,${participantCategoryFields}` : ''}`;
+    return `id,full_name,email,role_id,source,created_at,student_number:metadata->>student_number,${secFields}${summit ? `,${participantCategoryFields}` : ''}`;
   };
   const participantDbFilter = process.env.NODE_ENV !== 'test' && (category !== undefined || roleIdFilter || rawStatus === 'walk-in')
     ? query => {
@@ -1932,15 +2006,27 @@ router.get('/:id/report/:kind', async (req, res) => {
     if (secComp !== 0) return secComp;
     return String(a?.email || '').localeCompare(String(b?.email || ''), undefined, { sensitivity: 'base' });
   };
+  const participantStudentNumber = person => {
+    const direct = person?.student_number;
+    if (direct !== null && direct !== undefined && String(direct).trim() !== '') {
+      return String(direct).trim();
+    }
+    const metaVal = person?.metadata && typeof person.metadata === 'object' ? person.metadata.student_number : undefined;
+    if (metaVal !== null && metaVal !== undefined && String(metaVal).trim() !== '') {
+      return String(metaVal).trim();
+    }
+    return '';
+  };
   const roleById = new Map(roles.map(role => role.name ? [role.id, role.name] : [role.id, '']));
   const identity = person => [
     person.full_name,
+    participantStudentNumber(person),
     person.email,
     roleById.get(person.role_id),
     participantSection(person),
     person.source,
   ];
-  const columns = ['Name', 'Email', 'Role', 'Section', 'Registration type'];
+  const columns = ['Name', 'Student number', 'Email', 'Role', 'Section', 'Registration type'];
   let rows;
   if (kind === 'participants') {
     const checkedInIds = new Set(

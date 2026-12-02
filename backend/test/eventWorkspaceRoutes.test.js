@@ -22,6 +22,7 @@ let server;
 let base;
 let collegeReport;
 let participantRecords;
+let evaluationResponses;
 let sessionRegistrations;
 let checkinRecords;
 let sharedPreRegistration;
@@ -92,7 +93,7 @@ before(async () => {
     event_session_registrations: () => sessionRegistrations ?? [],
     event_participants: () => participantRecords ?? collegeReport ?? [],
     event_session_feedback: () => [],
-    event_evaluation_responses: () => [],
+    event_evaluation_responses: () => evaluationResponses ?? [],
   };
   require.cache[config] = { exports: {
     from(table) {
@@ -325,7 +326,7 @@ test('Summit participant records and exports preserve Google Form categories', a
   const headers = { Authorization: 'Bearer admin' };
   participantRecords = [
     { id: 'student', role_id: roleId, full_name: 'Zoe Student', source: 'pre-reg',
-      participant_category: 'Computer Science Student', metadata: { year_and_section: 'BSCS-3A' } },
+      participant_category: 'Computer Science Student', metadata: { student_number: '26-0042', year_and_section: 'BSCS-3A' } },
     { id: 'other', role_id: alumniRoleId, full_name: 'Alpha Guest', source: 'pre-reg',
       participant_category: 'Other', participant_category_other: 'Community partner', metadata: { year_and_section: 'Alumni' } },
   ];
@@ -349,8 +350,9 @@ test('Summit participant records and exports preserve Google Form categories', a
     const report = await fetch(`${base}/${summitId}/report/participants`, { headers });
     assert.equal(report.status, 200);
     const csv = await report.text();
-    assert.match(csv, /"Name","Email","Role","Section","Registration type"/);
+    assert.match(csv, /"Name","Student number","Email","Role","Section","Registration type"/);
     assert.match(csv, /"Participant category","Other category response"/);
+    assert.match(csv, /"26-0042"/);
     assert.match(csv, /"BSCS-3A"/);
     assert.match(csv, /"Computer Science Student"/);
     assert.match(csv, /"Other","Community partner"/);
@@ -1008,6 +1010,65 @@ test('single Walk-in QR exposes open sessions when enabled and submits walk-in c
   }
 });
 
+test('walk-in form auto-detects Day 2, excludes stale Day 1 overrides, and requires selection for overlapping Day 2 sessions', async () => {
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const yesterdayStart = new Date(now - dayMs - 3600000).toISOString();
+  const yesterdayEnd = new Date(now - dayMs + 3600000).toISOString();
+  const todayStart = new Date(now - 1800000).toISOString();
+  const todayEnd = new Date(now + 3600000).toISOString();
+  const todayLaterStart = new Date(now + 7200000).toISOString();
+  const todayLaterEnd = new Date(now + 10800000).toISOString();
+  const todayDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date(now));
+
+  walkinOpen = true;
+  customVenues = [
+    { id: 'v-aud', event_id: summitId, name: 'Auditorium', capacity: 200, role_caps: {} },
+    { id: 'v-lab', event_id: summitId, name: 'NAB Room 601', capacity: 80, role_caps: {} },
+  ];
+  customSchedule = [
+    {
+      id: 'd1-stale', event_id: summitId, venue_id: 'v-aud', title: 'Day 1 Opening',
+      starts_at: yesterdayStart, ends_at: yesterdayEnd, checkin_opens_at: yesterdayStart,
+      capacity: 200, attendance_open_override: true, checkins: [{ count: 50 }],
+    },
+    {
+      id: 'd2-track-a', event_id: summitId, venue_id: 'v-aud', title: 'Day 2 Track A',
+      starts_at: todayStart, ends_at: todayEnd, checkin_opens_at: todayStart,
+      capacity: 200, attendance_open_override: null, checkins: [{ count: 20 }],
+    },
+    {
+      id: 'd2-track-b', event_id: summitId, venue_id: 'v-lab', title: 'Day 2 Track B',
+      starts_at: todayStart, ends_at: todayEnd, checkin_opens_at: todayStart,
+      capacity: 80, attendance_open_override: true, checkins: [{ count: 10 }],
+    },
+    {
+      id: 'd2-closed', event_id: summitId, venue_id: 'v-lab', title: 'Day 2 Later (Closed)',
+      starts_at: todayLaterStart, ends_at: todayLaterEnd, checkin_opens_at: todayLaterStart,
+      capacity: 80, attendance_open_override: null, checkins: [{ count: 0 }],
+    },
+  ];
+  try {
+    const res = await fetch(`${base}/forms/${summitId}?type=walk-in`);
+    assert.equal(res.status, 200);
+    const { data } = await res.json();
+    assert.deepEqual(data.currentDay, { number: 2, date: todayDate, label: 'Day 2' });
+    assert.equal(data.requireSessionSelection, true);
+    assert.deepEqual(data.sessions.map(s => s.id), ['d2-track-a', 'd2-track-b']);
+    assert.equal(data.sessions[0].venue, 'Auditorium');
+    assert.equal(data.sessions[0].dayNumber, 2);
+    assert.equal(data.sessions[0].dayLabel, 'Day 2');
+    assert.equal(data.sessions[1].venue, 'NAB Room 601');
+    assert.equal(data.sessions[1].remainingSeats, 70);
+  } finally {
+    walkinOpen = false;
+    customSchedule = undefined;
+    customVenues = undefined;
+  }
+});
+
 test('unified attendance template saves placeholders and resolves dynamic headers per session', async () => {
   process.env.ZAPROLL_WEBFORM_BASE_URL = 'https://forms.example.edu/forms';
   const adminHeaders = { Authorization: 'Bearer admin', 'Content-Type': 'application/json' };
@@ -1211,14 +1272,57 @@ test('whole-event evaluation form toggles, serves exact Summit Google Form conte
     assert.equal(submitRes.status, 201);
     assert.equal(submission.name, 'submit_event_evaluation');
 
-    // CSV export works
+    // CSV export works for all sessions and filtered by specific activity
+    evaluationResponses = [
+      {
+        id: 'eval-1',
+        full_name: 'Dela Cruz, Juan M.',
+        student_number: '2026-0001',
+        program_section: 'BSIT-1A',
+        selected_day: 'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions',
+        selected_activity: 'CCS Summit Opening Morning Session (8:30AM - 12NN) (Auditorium)',
+        evaluation_track: 'session',
+        submitted_at: '2026-12-01T04:00:00Z',
+        answers: { session_program_flow: 5 },
+      },
+      {
+        id: 'eval-2',
+        full_name: 'Santos, Maria L.',
+        student_number: '2026-0002',
+        program_section: 'BSCS-2B',
+        selected_day: 'Day 1 – CCS Summit Opening, Industry Talk, Design Thinking, and Competitions',
+        selected_activity: 'CCS Summit (Quiz Bee) (10:15AM - 5:00PM) (Gymnasium)',
+        evaluation_track: 'competition',
+        submitted_at: '2026-12-01T05:00:00Z',
+        answers: { competition_overall_organization: 5 },
+      },
+    ];
     const reportRes = await fetch(`${base}/${summitId}/report/event-evaluation`, { headers: adminHeaders });
     assert.equal(reportRes.status, 200);
     const csv = await reportRes.text();
     assert.match(csv, /Full Name \(Last Name, First Name, M\.I\.\)/);
     assert.match(csv, /Session: 1\. Program Flow & Pacing/);
     assert.match(csv, /Competition: 5\. Overall Event Organization/);
+    assert.match(csv, /Dela Cruz, Juan M\./);
+    assert.match(csv, /Santos, Maria L\./);
+
+    const filteredRes = await fetch(
+      `${base}/${summitId}/report/event-evaluation?activity=${encodeURIComponent('CCS Summit (Quiz Bee) (10:15AM - 5:00PM) (Gymnasium)')}`,
+      { headers: adminHeaders },
+    );
+    assert.equal(filteredRes.status, 200);
+    const filteredCsv = await filteredRes.text();
+    assert.doesNotMatch(filteredCsv, /Dela Cruz, Juan M\./);
+    assert.match(filteredCsv, /Santos, Maria L\./);
+
+    // Workspace detail exposes evaluation_activities for the export session picker
+    const wsRes = await fetch(`${base}/${summitId}`, { headers: adminHeaders });
+    assert.equal(wsRes.status, 200);
+    const wsData = (await wsRes.json()).data;
+    assert.ok(Array.isArray(wsData.evaluation_activities));
+    assert.ok(wsData.evaluation_activities.includes('CCS Summit (Quiz Bee) (10:15AM - 5:00PM) (Gymnasium)'));
   } finally {
     evaluationOpen = false;
+    evaluationResponses = undefined;
   }
 });

@@ -260,32 +260,63 @@ const [{ data: roles }, { data: venues }, { data: sessions }] = await Promise.al
     .order('starts_at'),
 ]);
 
+const timezone = event.timezone || 'Asia/Manila';
+const localDateKey = (value: string | Date) =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(value instanceof Date ? value : new Date(value));
+
 const venueNames = new Map((venues ?? []).map(v => [v.id, v.name]));
 const now = Date.now();
+const todayKey = localDateKey(new Date(now));
+const scheduledDays = [...new Set((sessions ?? []).map(s => localDateKey(s.starts_at)))].sort();
+const dayNumberByDate = new Map(scheduledDays.map((date, idx) => [date, idx + 1]));
+const todayDayNumber = dayNumberByDate.get(todayKey) ?? null;
+const currentDay = todayDayNumber
+  ? { number: todayDayNumber, date: todayKey, label: `Day ${todayDayNumber}` }
+  : null;
 
 const openSessions = (sessions ?? [])
-  .filter(s =>
-    s.attendance_open_override ??
-    (now >= Date.parse(s.checkin_opens_at) && now < Date.parse(s.ends_at)),
-  )
+  .filter(s => {
+    const isOpen =
+      s.attendance_open_override ??
+      (now >= Date.parse(s.checkin_opens_at) && now < Date.parse(s.ends_at));
+    if (!isOpen) return false;
+    // Exclude sessions from previous event days even if a manual override was left on.
+    const sessionEndDay = localDateKey(s.ends_at || s.starts_at);
+    return !(sessionEndDay < todayKey);
+  })
   .map(s => {
     const checkedIn = s.checkins?.[0]?.count ?? 0;
     const remainingSeats = Math.max(0, (s.capacity ?? 0) - checkedIn);
+    const sessionDate = localDateKey(s.starts_at);
+    const dayNumber = dayNumberByDate.get(sessionDate) ?? null;
     return {
       id: s.id,
       title: s.title,
       venue: venueNames.get(s.venue_id) ?? null,
       startsAt: s.starts_at,
       endsAt: s.ends_at,
+      date: sessionDate,
+      dayNumber,
+      dayLabel: dayNumber ? `Day ${dayNumber}` : null,
       capacity: s.capacity,
       checkedIn,
       remainingSeats,
       full: s.capacity > 0 && remainingSeats === 0,
     };
   });
+
+const requireSessionSelection = openSessions.length > 1;
 ```
 
-- Show `openSessions` as selectable options (disable or mark any where `full === true`). If `openSessions` is empty, inform the walk-in that no sessions are currently accepting check-ins.
+- Show `currentDay?.label` (e.g., **Day 2**) in the walk-in form header when present so attendees immediately see which event day is active.
+- Show `openSessions` as selectable options with **Session Title, Venue, Time, and Remaining Seats** (disable or mark any where `full === true`). If `openSessions` is empty, inform the walk-in that no sessions are currently accepting check-ins.
+- **Overlapping sessions (`requireSessionSelection === true`):** Never pre-select `openSessions[0]` when more than one session is open — require the walk-in to explicitly choose their session/venue before submitting, and display the confirmed **Session Title & Venue** prominently on the receipt screen.
+- Past-day sessions (e.g., Day 1 sessions on Day 2) are automatically excluded on both the page load and inside `submit_scheduled_walkin` (`PT410`), even if a previous day's manual attendance override was left on.
 - For CCS Summit, map the 6 categories to `event_roles`:
   - `Information Technology Student`, `Information Systems Student`, `Computer Science Student` → role where `name === 'Student'` (set `metadata.student_program` to `'Information Technology'` / `'Information Systems'` / `'Computer Science'` and collect `metadata.student_number`).
   - `CCS Faculty Member`, `Alumni`, `Other` → matching role by name (for `Other`, also require `metadata.participant_category_other`; omit `student_number` for non-students).

@@ -3,13 +3,13 @@ import React from 'react';
 import { Alert } from 'react-native';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import ScheduledEventSettings from '../ScheduledEventSettings';
-import { workspaceRequest } from '../../lib/eventWorkspace';
+import { exportWorkspaceReport, workspaceRequest } from '../../lib/eventWorkspace';
 
 jest.mock('@react-navigation/native', () => ({
   useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
 }));
 jest.mock('../../lib/eventWorkspace', () => ({
-  workspaceRequest: jest.fn(), getCachedWorkspace: () => undefined, newEventRequestId: () => 'role-id',
+  workspaceRequest: jest.fn(), exportWorkspaceReport: jest.fn(), getCachedWorkspace: () => undefined, newEventRequestId: () => 'role-id',
   calendarDay: (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map(value => String(value).padStart(2, '0')).join('-'),
 }));
@@ -534,19 +534,36 @@ test('Check-in opens per-session roster, runs server-side student lookup, and di
   await waitFor(() => expect(request).toHaveBeenCalledWith('/summit/participants?sessionId=morning&q=26-0042'));
 });
 
-test('Feedback tab exports per-session feedback as Excel or PDF using sessionId query', async () => {
+test('Feedback tab exports per-session feedback as Excel or PDF and allows switching between a specific session and all sessions', async () => {
   const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
     event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
-  const session = { id: 'morning', venue_id: 'hall', title: 'Opening Morning', capacity: 100,
-    starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', feedback_url: 'https://forms.example/eval' };
+  const sessions = [
+    { id: 'morning', venue_id: 'hall', title: 'Opening Morning', capacity: 100,
+      starts_at: '2026-12-02T00:30:00Z', ends_at: '2026-12-02T04:00:00Z', feedback_url: 'https://forms.example/eval' },
+    { id: 'afternoon', venue_id: 'hall', title: 'Closing Afternoon', capacity: 100,
+      starts_at: '2026-12-02T05:00:00Z', ends_at: '2026-12-02T08:00:00Z', feedback_url: 'https://forms.example/eval2' },
+  ];
   const request = jest.mocked(workspaceRequest);
-  request.mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [session] });
+  const exporter = jest.mocked(exportWorkspaceReport);
+  exporter.mockReset().mockResolvedValue(undefined);
+  request.mockResolvedValueOnce({ event, roles: [], venues: [], sessions });
 
   render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="post-event" />);
   fireEvent.press(await screen.findByRole('button', { name: 'Export feedback for Opening Morning' }));
   expect(await screen.findByText('Export Feedback Report')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Excel (.xlsx)' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'PDF (.pdf)' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'All sessions' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Opening Morning' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Closing Afternoon' })).toBeTruthy();
+
+  // Export pre-selected specific session
+  fireEvent.press(screen.getByRole('button', { name: 'Excel (.xlsx)' }));
+  await waitFor(() => expect(exporter).toHaveBeenCalledWith('summit', 'feedback', 'xlsx', 'morning', undefined, expect.any(Object)));
+
+  // Re-open, switch to All sessions, and export all
+  fireEvent.press(screen.getByRole('button', { name: 'Export feedback for Opening Morning' }));
+  fireEvent.press(await screen.findByRole('button', { name: 'All sessions' }));
+  fireEvent.press(screen.getByRole('button', { name: 'PDF (.pdf)' }));
+  await waitFor(() => expect(exporter).toHaveBeenCalledWith('summit', 'feedback', 'pdf', undefined, undefined, expect.any(Object)));
 });
 
 test('shared-capacity Venue modal blocks lowering capacity below linked session reservations and opens SessionEditor stack screen', async () => {

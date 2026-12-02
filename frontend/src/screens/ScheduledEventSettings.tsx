@@ -10,7 +10,7 @@ import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { Calendar, ChevronRight, Clock, LayoutDashboard, Users, Plus, Star, ClipboardCheck, Save, QrCode, MapPin, Pencil, Download, SlidersHorizontal, X, type LucideIcon } from 'lucide-react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { calendarDay, getCachedWorkspace, newEventRequestId, workspaceRequest, type ParticipantExportFilters } from '../lib/eventWorkspace';
+import { calendarDay, exportWorkspaceReport, getCachedWorkspace, newEventRequestId, workspaceRequest, type ParticipantExportFilters } from '../lib/eventWorkspace';
 import { type SelectedEvent, useEventSelection } from '../lib/eventSelection';
 
 type Role = {
@@ -60,6 +60,7 @@ type Workspace = {
   walkin_qr_url?: string | null;
   evaluation_url?: string | null;
   evaluation_qr_url?: string | null;
+  evaluation_activities?: string[];
   google_forms_registration_url?: string;
   registration_categories?: string[];
 };
@@ -1181,12 +1182,15 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     const id = selected.event.id;
     setExportingFormat(format);
     try {
-      const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
-      const effectiveSessionId = chosenFilters ? chosenFilters.sessionId : sessionId;
+      const isEventEvaluation = kind === 'event-evaluation';
+      const effectiveSessionId = isEventEvaluation
+        ? undefined
+        : (chosenFilters ? chosenFilters.sessionId : sessionId);
       await exportWorkspaceReport(id, kind, format, effectiveSessionId, chosenFilters?.category, {
         status: chosenFilters?.status,
         roleId: chosenFilters?.roleId,
         section: chosenFilters?.section,
+        ...(isEventEvaluation && chosenFilters?.sessionId ? { activity: chosenFilters.sessionId } : {}),
       });
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : 'Could not export report.';
@@ -2330,7 +2334,6 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           onExport={async (format, chosenFilters) => {
             if (!selected) return;
             try {
-              const { exportWorkspaceReport } = await import('../lib/eventWorkspace');
               await exportWorkspaceReport(
                 selected.event.id,
                 'participants',
@@ -2378,10 +2381,15 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
         subtitle={
           exportPrompt?.kind === 'participants'
             ? 'Students are sorted alphabetically with their sections included.'
-            : 'Choose a file format to download and share.'
+            : exportPrompt?.kind === 'feedback' || exportPrompt?.kind === 'event-evaluation'
+              ? 'Export respondents from a specific session or all sessions.'
+              : 'Choose a file format to download and share.'
         }
         contextBadge={
-          exportPrompt?.kind !== 'participants' && exportPrompt?.sessionId
+          exportPrompt?.kind !== 'participants'
+            && exportPrompt?.kind !== 'feedback'
+            && exportPrompt?.kind !== 'event-evaluation'
+            && exportPrompt?.sessionId
             ? selected?.sessions.find(s => s.id === exportPrompt.sessionId)?.title
             : undefined
         }
@@ -2393,7 +2401,27 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
                 categories: selected?.registration_categories,
                 initial: { sessionId: exportPrompt.sessionId },
               }
-            : undefined
+            : exportPrompt?.kind === 'feedback'
+              ? {
+                  sessions: (selected?.sessions ?? []).map(s => ({ id: s.id, title: s.title })),
+                  initial: { sessionId: exportPrompt.sessionId },
+                  showStatus: false,
+                  showSection: false,
+                  sessionLabel: 'Session',
+                  allSessionsLabel: 'All sessions',
+                  defaultBadge: 'All sessions',
+                }
+              : exportPrompt?.kind === 'event-evaluation' && (selected?.evaluation_activities?.length ?? 0) > 0
+                ? {
+                    sessions: (selected?.evaluation_activities ?? []).map(act => ({ id: act, title: act })),
+                    initial: {},
+                    showStatus: false,
+                    showSection: false,
+                    sessionLabel: 'Session / Activity',
+                    allSessionsLabel: 'All sessions',
+                    defaultBadge: 'All sessions',
+                  }
+                : undefined
         }
         busy={exportingFormat !== null}
         loadingFormat={exportingFormat}
