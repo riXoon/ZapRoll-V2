@@ -1182,7 +1182,7 @@ router.get('/:id/feedback-analytics', async (req, res) => {
     result(db.from('event_roles').select('id,name').eq('event_id', id)),
     readEventRows('event_session_feedback', 'id,participant_id,session_id,submitted_at,answers', id),
     readEventRows('event_participants', 'id,full_name,email,role_id', id),
-    db.from('events').select('evaluation_template').eq('id', id).maybeSingle().catch(() => ({ data: null })),
+    Promise.resolve(db.from('events').select('evaluation_template').eq('id', id).maybeSingle()).catch(() => ({ data: null })),
     readEventRows('event_evaluation_responses', 'id,full_name,student_number,program_section,selected_day,selected_activity,evaluation_track,submitted_at,answers', id).catch(() => []),
   ]);
   const eventEvalTemplate = eventEvalRes?.data?.evaluation_template
