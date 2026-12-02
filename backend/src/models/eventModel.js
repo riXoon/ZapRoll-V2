@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { scoreParticipantMatch } = require('../utils/participantSearch');
 const legacyDb = () => supabase.schema('legacy');
 
 const PAGE_SIZE = 1000;
@@ -581,36 +582,61 @@ const recordAttendance = async (eventId, participantId, sessionType, force = fal
 };
 const findAndAttend = async (eventId, searchCriteria, sessionType, force = false) => {
   await checkAllEventDeadlines();
-  const { externalId, fullName } = searchCriteria;
-  
-  // 1. Find the registration
+  const externalId = typeof searchCriteria?.externalId === 'string' ? searchCriteria.externalId.trim() : '';
+  const fullName = typeof searchCriteria?.fullName === 'string' ? searchCriteria.fullName.trim() : '';
+
+  if (!externalId && !fullName) {
+    throw new Error('No search criteria provided');
+  }
+
+  // 1. Fast direct lookup first
   let query = legacyDb()
     .from('registrations')
     .select('id, full_name, external_id')
     .eq('event_id', eventId);
-    
+
   if (externalId) {
     query = query.eq('external_id', externalId);
-  } else if (fullName) {
-    query = query.ilike('full_name', `%${fullName}%`);
   } else {
-    throw new Error('No search criteria provided');
+    query = query.ilike('full_name', `%${fullName}%`);
   }
 
-  const { data: registrations, error: findError } = await query;
-  
+  const { data: directMatches, error: findError } = await query;
   if (findError) throw findError;
-  if (!registrations || registrations.length === 0) {
+
+  let registration = directMatches && directMatches.length > 0 ? directMatches[0] : null;
+
+  // 2. Fallback normalized lookup (handles reordered names, extra spaces, diacritics, hyphenless IDs)
+  if (!registration) {
+    const { data: allRegs, error: scanError } = await fetchAllRows(() => legacyDb()
+      .from('registrations')
+      .select('id, full_name, external_id, email, metadata')
+      .eq('event_id', eventId)
+      .order('id'));
+    if (scanError) throw scanError;
+
+    const needle = externalId || fullName;
+    let best = null;
+    let bestScore = 0;
+    for (const row of allRegs || []) {
+      const score = scoreParticipantMatch(row, needle);
+      if (score > bestScore) {
+        bestScore = score;
+        best = row;
+      }
+    }
+    if (best) {
+      registration = { id: best.id, full_name: best.full_name, external_id: best.external_id };
+    }
+  }
+
+  if (!registration) {
     throw new Error('Participant not found in pre-registrations');
   }
 
-  // If multiple found and searching by name, we might need to be more specific
-  // but for now we'll take the first one.
-  const registration = registrations[0];
-
-  // 2. Record attendance
+  // 3. Record attendance
   await recordAttendance(eventId, registration.id, sessionType, force);
-  
+
   return registration;
 };
 

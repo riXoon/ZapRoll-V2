@@ -27,6 +27,7 @@ import { API_URL } from '../config/api';
 import { useIsFocused } from '@react-navigation/native';
 import { eventLayout, touchHitSlop } from '../components/eventLayout';
 import { eventPalette as palette } from '../components/eventPalette';
+import { matchesParticipantQuery } from '../utils/participantSearch';
 
 const CACHE_KEY = '@participant_registry_cache';
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
@@ -486,11 +487,23 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
     }
   }, [sections, selectedSection]);
 
+  const matchesParticipant = React.useCallback((p: any, q: string) => matchesParticipantQuery(q, {
+    fullName: p.full_name,
+    email: p.email,
+    studentNumber: p.studentId !== '-' ? p.studentId : p.external_id,
+    extras: [
+      p.section !== '-' ? p.section : undefined,
+      p.yearSection !== '-' ? p.yearSection : undefined,
+      p.dept !== '-' ? p.dept : undefined,
+      p.guestCategory !== '-' ? p.guestCategory : undefined,
+      p.role,
+    ],
+  }), []);
+
   // Tab-specific isolated filters
   const filteredAll = useMemo(() => {
     return processedRegistrations.filter(p => {
-      const matchesSearch = p.full_name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                           (p.email && p.email.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchesSearch = matchesParticipant(p, searchQuery);
       
       let matchesStatus = true;
       if (selectedStatus === 'Pre-Registered') {
@@ -502,15 +515,14 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
       }
       return matchesSearch && matchesStatus;
     });
-  }, [processedRegistrations, searchQuery, selectedStatus]);
+  }, [processedRegistrations, searchQuery, selectedStatus, matchesParticipant]);
 
   const filteredStudent = useMemo(() => {
     return processedRegistrations.filter(p => {
       const isStudent = p.role === 'student' || p.role === 'Student';
       if (!isStudent) return false;
 
-      const matchesSearch = p.full_name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                           (p.email && p.email.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchesSearch = matchesParticipant(p, searchQuery);
       
       let matchesStatus = true;
       if (selectedStatus === 'Pre-Registered') {
@@ -564,15 +576,14 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
 
       return matchesSearch && matchesStatus && matchesSub;
     });
-  }, [processedRegistrations, searchQuery, selectedStatus, selectedYear, selectedSection, selectedStudentType, selectedColloquiumType]);
+  }, [processedRegistrations, searchQuery, selectedStatus, selectedYear, selectedSection, selectedStudentType, selectedColloquiumType, matchesParticipant]);
 
   const filteredEmployee = useMemo(() => {
     return processedRegistrations.filter(p => {
       const isEmployee = p.role === 'employee' || p.role === 'Employee';
       if (!isEmployee) return false;
 
-      const matchesSearch = p.full_name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                           (p.email && p.email.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchesSearch = matchesParticipant(p, searchQuery);
       
       let matchesStatus = true;
       if (selectedStatus === 'Pre-Registered') {
@@ -588,15 +599,14 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
 
       return matchesSearch && matchesStatus && matchesSub;
     });
-  }, [processedRegistrations, searchQuery, selectedStatus, selectedDept]);
+  }, [processedRegistrations, searchQuery, selectedStatus, selectedDept, matchesParticipant]);
 
   const filteredGuest = useMemo(() => {
     return processedRegistrations.filter(p => {
       const isGuest = p.role === 'guest' || p.role === 'Guest';
       if (!isGuest) return false;
 
-      const matchesSearch = p.full_name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                           (p.email && p.email.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchesSearch = matchesParticipant(p, searchQuery);
       
       let matchesStatus = true;
       if (selectedStatus === 'Pre-Registered') {
@@ -609,7 +619,7 @@ const ParticipantListScreen = ({ navigation, route }: any) => {
 
       return matchesSearch && matchesStatus;
     });
-  }, [processedRegistrations, searchQuery, selectedStatus]);
+  }, [processedRegistrations, searchQuery, selectedStatus, matchesParticipant]);
 
   // Keep filteredData definition for 100% backward compatibility
   const filteredData = useMemo(() => {

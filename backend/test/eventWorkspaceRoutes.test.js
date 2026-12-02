@@ -887,6 +887,76 @@ test('help-desk participant lookup searches student numbers, filters by session,
   }
 });
 
+test('participant lookup handles reordered names, diacritics, hyphenless student numbers, underscore emails, walk-ins in session rosters, and status filters', async () => {
+  const path = `${base}/${summitId}/participants`;
+  const headers = { Authorization: 'Bearer admin' };
+  participantRecords = [
+    { id: 'p-reordered', role_id: roleId, full_name: 'Dela Cruz, Juan Miguel', email: 'juan_delacruz@example.test',
+      student_number: '26-0042', year_and_section: 'BSCS 3A', source: 'pre-reg', participant_category: 'Computer Science Student',
+      created_at: '2026-12-01T01:00:00Z' },
+    { id: 'p-diacritic', role_id: roleId, full_name: 'Peña, María Clara', email: 'maria.pena@example.test',
+      student_number: '260099', year_and_section: 'BSIT 2B', source: 'pre-reg', participant_category: 'Information Technology Student',
+      created_at: '2026-12-01T02:00:00Z' },
+    { id: 'p-walkin', role_id: alumniRoleId, full_name: 'Reyes, Carlo', email: 'carlo@example.test',
+      student_number: null, source: 'walk-in', participant_category: 'Alumni',
+      created_at: '2026-12-01T03:00:00Z' },
+  ];
+  sessionRegistrations = [
+    { participant_id: 'p-reordered', session_id: sessionId },
+  ];
+  checkinRecords = [
+    { id: 'c-walkin', participant_id: 'p-walkin', session_id: sessionId, checked_in_at: '2026-12-01T03:05:00Z',
+      participant: { full_name: 'Reyes, Carlo', role_id: alumniRoleId } },
+  ];
+  try {
+    // Reordered multi-word name
+    const byReordered = await (await fetch(`${path}?q=${encodeURIComponent('Juan Dela Cruz')}`, { headers })).json();
+    assert.deepEqual(byReordered.data.people.map(p => p.id), ['p-reordered']);
+    assert.equal(byReordered.data.total, 1);
+
+    // Hyphenless student number matches hyphenated DB value
+    const byCompactNum = await (await fetch(`${path}?q=260042`, { headers })).json();
+    assert.deepEqual(byCompactNum.data.people.map(p => p.id), ['p-reordered']);
+
+    // Hyphenated student number matches hyphenless DB value
+    const byHyphenNum = await (await fetch(`${path}?q=26-0099`, { headers })).json();
+    assert.deepEqual(byHyphenNum.data.people.map(p => p.id), ['p-diacritic']);
+
+    // Diacritic-insensitive search
+    const byPlainAscii = await (await fetch(`${path}?q=${encodeURIComponent('Maria Pena')}`, { headers })).json();
+    assert.deepEqual(byPlainAscii.data.people.map(p => p.id), ['p-diacritic']);
+
+    // Underscore in email is preserved
+    const byUnderscoreEmail = await (await fetch(`${path}?q=${encodeURIComponent('juan_delacruz')}`, { headers })).json();
+    assert.deepEqual(byUnderscoreEmail.data.people.map(p => p.id), ['p-reordered']);
+
+    // Section search
+    const bySection = await (await fetch(`${path}?q=${encodeURIComponent('BSCS 3A')}`, { headers })).json();
+    assert.deepEqual(bySection.data.people.map(p => p.id), ['p-reordered']);
+
+    // Session filter includes both pre-registered AND walk-in checked-in attendees
+    const bySession = await (await fetch(`${path}?sessionId=${sessionId}`, { headers })).json();
+    assert.deepEqual(bySession.data.people.map(p => p.id).sort(), ['p-reordered', 'p-walkin']);
+
+    // Server-side status filters
+    const checkedInOnly = await (await fetch(`${path}?status=checked-in`, { headers })).json();
+    assert.deepEqual(checkedInOnly.data.people.map(p => p.id), ['p-walkin']);
+
+    const walkInOnly = await (await fetch(`${path}?status=walk-in`, { headers })).json();
+    assert.deepEqual(walkInOnly.data.people.map(p => p.id), ['p-walkin']);
+
+    const preRegOnly = await (await fetch(`${path}?status=pre-reg`, { headers })).json();
+    assert.deepEqual(preRegOnly.data.people.map(p => p.id).sort(), ['p-diacritic', 'p-reordered']);
+
+    // Invalid status rejected
+    assert.equal((await fetch(`${path}?status=invalid`, { headers })).status, 400);
+  } finally {
+    participantRecords = undefined;
+    sessionRegistrations = undefined;
+    checkinRecords = undefined;
+  }
+});
+
 test('dashboard reports distinct uniqueAttendees and reservedSeats', async () => {
   const headers = { Authorization: 'Bearer admin' };
   checkinRecords = [

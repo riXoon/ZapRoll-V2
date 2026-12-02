@@ -686,3 +686,39 @@ test('Check-in shows a single Walk-in Check-in card with Open/Closed switch and 
     type: 'walkin',
   }));
 });
+
+test('Participant records auto-searches the server when typing without tapping Search and queries server status when paginated', async () => {
+  const event = { id: 'summit', name: 'CCS Summit', event_date: '2026-12-02', timezone: 'Asia/Manila',
+    event_mode: 'scheduled', lifecycle: 'active', registration_opens_at: null, pre_reg_deadline: null } as const;
+  const request = jest.mocked(workspaceRequest);
+  request
+    .mockResolvedValueOnce({
+      people: [
+        { id: 'p1', full_name: 'Ana Cruz', email: 'ana@example.test', source: 'pre-reg', role_id: 'student', sessions: [] },
+      ],
+      next: 'p1',
+    })
+    .mockResolvedValueOnce({ event, roles: [], venues: [], sessions: [] })
+    .mockResolvedValueOnce({
+      people: [
+        { id: 'p55', full_name: 'Dela Cruz, Juan', email: 'juan@example.test', student_number: '26-0055', source: 'walk-in', role_id: 'student', sessions: [] },
+      ],
+      next: null,
+      total: 1,
+    })
+    .mockResolvedValueOnce({
+      people: [
+        { id: 'p55', full_name: 'Dela Cruz, Juan', email: 'juan@example.test', student_number: '26-0055', source: 'walk-in', role_id: 'student', sessions: [] },
+      ],
+      next: null,
+      total: 1,
+    });
+
+  render(<ScheduledEventSettings event={event} navigation={{} as never} activeTab="pre-reg" showParticipants />);
+  expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+
+  // Type a search query without pressing the Search button; debounced auto-search queries the server
+  fireEvent.changeText(screen.getByLabelText('Search participant records'), 'Juan Dela Cruz');
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/summit/participants?q=Juan%20Dela%20Cruz'));
+  expect(await screen.findByText('Dela Cruz, Juan')).toBeTruthy();
+});

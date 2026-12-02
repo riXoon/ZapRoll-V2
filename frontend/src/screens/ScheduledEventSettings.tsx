@@ -12,6 +12,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { calendarDay, exportWorkspaceReport, getCachedWorkspace, newEventRequestId, workspaceRequest, type ParticipantExportFilters } from '../lib/eventWorkspace';
 import { type SelectedEvent, useEventSelection } from '../lib/eventSelection';
+import { matchesParticipantQuery } from '../utils/participantSearch';
 
 type Role = {
   id: string; name: string; registration_capacity: number; student_priority: boolean;
@@ -42,7 +43,7 @@ type Person = {
   sessions?: PersonSession[];
 };
 type ParticipantPage = {
-  people: Person[]; next: string | null; categories?: string[]; categoryCounts?: Record<string, number>;
+  people: Person[]; next: string | null; total?: number; categories?: string[]; categoryCounts?: Record<string, number>;
 };
 
 function participantCategoryLabel(category: string, counts?: Record<string, number>) {
@@ -477,22 +478,54 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
   sessions,
   roles,
   busy,
+  searching,
   onLoad,
   onExport,
   onClose,
 }: {
-  participants: ParticipantPage & { category?: string; sessionId?: string; query?: string };
+  participants: ParticipantPage & { category?: string; sessionId?: string; query?: string; status?: AttendanceFilter };
   sessions: Session[];
   roles: Role[];
   busy: boolean;
-  onLoad: (after?: string, category?: string, sessionId?: string, q?: string) => void;
+  searching: boolean;
+  onLoad: (after?: string, category?: string, sessionId?: string, q?: string, status?: AttendanceFilter) => void;
   onExport: (format: 'xlsx' | 'pdf', filters?: ParticipantExportFilters) => Promise<void> | void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState(participants.query || '');
-  const [filter, setFilter] = useState<AttendanceFilter>('all');
+  const [filter, setFilter] = useState<AttendanceFilter>(participants.status || 'all');
   const [showFilters, setShowFilters] = useState(false);
   const [inspected, setInspected] = useState<{ person: Person; categoryName?: string; state: AttendanceState } | null>(null);
+
+  const latestPropsRef = useRef({
+    onLoad,
+    category: participants.category,
+    sessionId: participants.sessionId,
+    query: participants.query,
+    status: filter,
+  });
+  latestPropsRef.current = {
+    onLoad,
+    category: participants.category,
+    sessionId: participants.sessionId,
+    query: participants.query,
+    status: filter,
+  };
+
+  // Auto-search the full database after a brief typing pause so records beyond
+  // the first 50 loaded rows are always found without needing to tap Search.
+  React.useEffect(() => {
+    const trimmed = query.trim();
+    const serverQuery = (latestPropsRef.current.query || '').trim();
+    if (trimmed === serverQuery) return;
+    const timer = setTimeout(() => {
+      const current = latestPropsRef.current;
+      if (trimmed !== (current.query || '').trim()) {
+        current.onLoad(undefined, current.category, current.sessionId, trimmed, current.status);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   const roleNameById = useMemo(
     () => new Map(roles.map(role => [role.id, role.name])),
@@ -514,17 +547,23 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
     return 'checked';
   }, [activeSessionFilter]);
 
+  const trimmedQuery = query.trim();
+  const serverMatched = (participants.query || '').trim().toLowerCase() === trimmedQuery.toLowerCase();
+  const searchPending = Boolean(trimmedQuery && !serverMatched) || searching;
+
   const { decoratedPeople, fullCheckedTotal, partialTotal, checkedInTotal, pendingTotal } = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    const serverMatched = participants.query?.toLowerCase() === normalizedQuery;
     const matched: { person: Person; state: AttendanceState; categoryName?: string }[] = [];
     let full = 0;
     let partial = 0;
     for (const person of participants.people) {
       const categoryName = person.participant_category ?? roleNameById.get(person.role_id);
-      if (normalizedQuery && !serverMatched) {
-        const hit = [person.full_name, person.email, person.student_number, categoryName, person.participant_category_other]
-          .some(value => value && String(value).toLowerCase().includes(normalizedQuery));
+      if (trimmedQuery && !serverMatched) {
+        const hit = matchesParticipantQuery(trimmedQuery, {
+          fullName: person.full_name,
+          email: person.email,
+          studentNumber: person.student_number,
+          extras: [categoryName, person.participant_category_other],
+        });
         if (!hit) continue;
       }
       const state = getAttendanceState(person);
@@ -540,7 +579,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
       checkedInTotal: checked,
       pendingTotal: matched.length - checked,
     };
-  }, [participants.people, participants.query, query, roleNameById, getAttendanceState]);
+  }, [participants.people, trimmedQuery, serverMatched, roleNameById, getAttendanceState]);
 
   const filteredPeople = useMemo(() => {
     if (filter === 'all') return decoratedPeople;
@@ -558,8 +597,15 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
 
   const runServerSearch = useCallback(() => {
     setShowFilters(false);
-    onLoad(undefined, participants.category, participants.sessionId, query);
-  }, [onLoad, participants.category, participants.sessionId, query]);
+    onLoad(undefined, participants.category, participants.sessionId, query, filter);
+  }, [onLoad, participants.category, participants.sessionId, query, filter]);
+
+  const applyStatusFilter = useCallback((nextStatus: AttendanceFilter) => {
+    setFilter(nextStatus);
+    if (participants.next || (participants.status && participants.status !== 'all')) {
+      onLoad(undefined, participants.category, participants.sessionId, query, nextStatus);
+    }
+  }, [onLoad, participants.category, participants.next, participants.sessionId, participants.status, query]);
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null);
@@ -616,9 +662,17 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                 {activeSessionFilter ? `${activeSessionFilter.title} roster` : 'Participant records'}
               </Text>
               <Text style={setupStyles.sheetSub}>
-                {filteredPeople.length.toLocaleString()} shown
-                {decoratedPeople.length > 0 ? ` · ${checkedInTotal} checked in · ${pendingTotal} pending` : ''}
-                {participants.next ? ' · more available' : ''}
+                {searching
+                  ? 'Searching all records…'
+                  : (
+                    <>
+                      {participants.total !== undefined
+                        ? `${filteredPeople.length.toLocaleString()} of ${participants.total.toLocaleString()} shown`
+                        : `${filteredPeople.length.toLocaleString()} shown`}
+                      {decoratedPeople.length > 0 ? ` · ${checkedInTotal} checked in · ${pendingTotal} pending` : ''}
+                      {participants.next ? ' · more available' : ''}
+                    </>
+                  )}
               </Text>
             </View>
             <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={onClose} style={setupStyles.sheetCloseBtn}>
@@ -653,14 +707,16 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                   {!!query && (
                     <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => {
                       setQuery('');
-                      if (participants.query) onLoad(undefined, participants.category, participants.sessionId, '');
+                      if (participants.query) onLoad(undefined, participants.category, participants.sessionId, '', filter);
                     }} style={registration.clearSearch}>
                       <X size={16} color={palette.muted} />
                     </TouchableOpacity>
                   )}
                   <TouchableOpacity accessibilityRole="button" accessibilityLabel="Search server" disabled={busy}
                     onPress={runServerSearch} style={registration.searchActionBtn}>
-                    <Text style={registration.searchActionText}>Search</Text>
+                    {searching
+                      ? <ActivityIndicator size="small" color="#fff" />
+                      : <Text style={registration.searchActionText}>Search</Text>}
                   </TouchableOpacity>
                 </View>
 
@@ -705,7 +761,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                     {filter !== 'all' && (
                       <TouchableOpacity
                         accessibilityRole="button"
-                        onPress={() => setFilter('all')}
+                        onPress={() => applyStatusFilter('all')}
                         style={{
                           flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5,
                           borderRadius: 999, backgroundColor: palette.blue.surface, borderWidth: 1, borderColor: palette.blue.edge,
@@ -718,7 +774,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                     {activeSessionFilter && (
                       <TouchableOpacity
                         accessibilityRole="button"
-                        onPress={() => onLoad(undefined, participants.category, undefined, query)}
+                        onPress={() => onLoad(undefined, participants.category, undefined, query, filter)}
                         style={{
                           flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5,
                           borderRadius: 999, backgroundColor: palette.amber.surface, borderWidth: 1, borderColor: palette.amber.edge,
@@ -733,7 +789,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                     {participants.category && (
                       <TouchableOpacity
                         accessibilityRole="button"
-                        onPress={() => onLoad(undefined, undefined, participants.sessionId, query)}
+                        onPress={() => onLoad(undefined, undefined, participants.sessionId, query, filter)}
                         style={{
                           flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5,
                           borderRadius: 999, backgroundColor: palette.violet.surface, borderWidth: 1, borderColor: palette.violet.edge,
@@ -751,13 +807,23 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
             }
             ListEmptyComponent={
               <Text style={[registration.detail, { paddingVertical: 20, textAlign: 'center' }]}>
-                {participants.people.length ? 'No loaded participants match this filter.' : participants.query ? 'No participants match that search.' : participants.sessionId ? 'No registrations in this session.' : participants.category ? 'No registrations in this category.' : 'No registrations yet.'}
+                {searchPending
+                  ? 'Searching all participant records…'
+                  : participants.people.length
+                    ? 'No loaded participants match this filter.'
+                    : participants.query
+                      ? 'No participants match that search.'
+                      : participants.sessionId
+                        ? 'No registrations in this session.'
+                        : participants.category
+                          ? 'No registrations in this category.'
+                          : 'No registrations yet.'}
               </Text>
             }
             ListFooterComponent={
               participants.next ? (
-                <Action title="Load more" disabled={busy}
-                  onPress={() => onLoad(participants.next!, participants.category, participants.sessionId, participants.query)} />
+                <Action title="Load more" disabled={busy || searching}
+                  onPress={() => onLoad(participants.next!, participants.category, participants.sessionId, participants.query, participants.status)} />
               ) : null
             }
           />
@@ -783,7 +849,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                             key={key}
                             accessibilityRole="tab"
                             accessibilityState={{ selected: active }}
-                            onPress={() => setFilter(key)}
+                            onPress={() => applyStatusFilter(key)}
                             style={[
                               registration.sourceChip,
                               { flex: undefined, paddingHorizontal: 14, paddingVertical: 8 },
@@ -811,7 +877,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                               accessibilityRole="button"
                               disabled={busy}
                               onPress={() => {
-                                onLoad(undefined, participants.category, item.id, query);
+                                onLoad(undefined, participants.category, item.id, query, filter);
                                 setShowFilters(false);
                               }}
                               style={[
@@ -843,7 +909,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                               accessibilityRole="button"
                               disabled={busy}
                               onPress={() => {
-                                onLoad(undefined, cat, participants.sessionId, query);
+                                onLoad(undefined, cat, participants.sessionId, query, filter);
                                 setShowFilters(false);
                               }}
                               style={[
@@ -867,7 +933,7 @@ const ParticipantRosterModal = React.memo(function ParticipantRosterModal({
                       accessibilityRole="button"
                       onPress={() => {
                         setFilter('all');
-                        onLoad(undefined, undefined, undefined, query);
+                        onLoad(undefined, undefined, undefined, query, 'all');
                         setShowFilters(false);
                       }}
                       style={[registration.ghostPill, { alignItems: 'center', paddingVertical: 12, borderColor: palette.rose.edge }]}
@@ -986,7 +1052,9 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
   const [chosenDay, setChosenDay] = useState<string | null>(null);
   const [chosenVenueId, setChosenVenueId] = useState<string | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
-  const [participants, setParticipants] = useState<(ParticipantPage & { category?: string; sessionId?: string; query?: string }) | null>(null);
+  const [participants, setParticipants] = useState<(ParticipantPage & { category?: string; sessionId?: string; query?: string; status?: AttendanceFilter }) | null>(null);
+  const [participantsLoading, setParticipantsLoading] = useState(false);
+  const participantLoadSeq = useRef(0);
   const [showSessionAdvanced, setShowSessionAdvanced] = useState(false);
   const [staffCheckin, setStaffCheckin] = useState<{
     session: Session; identity: string; error?: string; receipt?: string;
@@ -1019,24 +1087,43 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
     setSelected(await workspaceRequest<Workspace>(`/${event.id}`));
   }, [event.id]);
 
-  const loadParticipants = useCallback((after?: string, category?: string, sessionId?: string, q?: string) => perform(async () => {
-    const params: string[] = [];
-    if (after) params.push(`after=${encodeURIComponent(after)}`);
-    if (category) params.push(`category=${encodeURIComponent(category)}`);
-    if (sessionId) params.push(`sessionId=${encodeURIComponent(sessionId)}`);
-    const trimmedQuery = q?.trim();
-    if (trimmedQuery) params.push(`q=${encodeURIComponent(trimmedQuery)}`);
-    const query = params.join('&');
-    const [page] = await Promise.all([
-      workspaceRequest<ParticipantPage>(`/${event.id}/participants${query ? `?${query}` : ''}`),
-      after || category || sessionId || trimmedQuery ? Promise.resolve() : refresh(),
-    ]);
-    setParticipants(current => ({
-      ...page, category, sessionId, query: trimmedQuery || undefined,
-      people: after && current ? [...current.people, ...page.people] : page.people,
-      categoryCounts: page.categoryCounts ?? current?.categoryCounts,
-    }));
-  }), [event.id, perform, refresh]);
+  const loadParticipants = useCallback(async (
+    after?: string,
+    category?: string,
+    sessionId?: string,
+    q?: string,
+    status?: AttendanceFilter,
+  ) => {
+    const seq = ++participantLoadSeq.current;
+    setParticipantsLoading(true);
+    setError('');
+    try {
+      const params: string[] = [];
+      if (after) params.push(`after=${encodeURIComponent(after)}`);
+      if (category) params.push(`category=${encodeURIComponent(category)}`);
+      if (sessionId) params.push(`sessionId=${encodeURIComponent(sessionId)}`);
+      const trimmedQuery = q?.trim();
+      if (trimmedQuery) params.push(`q=${encodeURIComponent(trimmedQuery)}`);
+      const activeStatus = status && status !== 'all' ? status : undefined;
+      if (activeStatus) params.push(`status=${encodeURIComponent(activeStatus)}`);
+      const query = params.join('&');
+      const [page] = await Promise.all([
+        workspaceRequest<ParticipantPage>(`/${event.id}/participants${query ? `?${query}` : ''}`),
+        after || category || sessionId || trimmedQuery || activeStatus ? Promise.resolve() : refresh(),
+      ]);
+      if (seq !== participantLoadSeq.current) return;
+      setParticipants(current => ({
+        ...page, category, sessionId, query: trimmedQuery || undefined, status: activeStatus ?? 'all',
+        people: after && current ? [...current.people, ...page.people] : page.people,
+        categoryCounts: page.categoryCounts ?? current?.categoryCounts,
+      }));
+    } catch (cause) {
+      if (seq !== participantLoadSeq.current) return;
+      setError(cause instanceof Error ? cause.message : 'The request failed.');
+    } finally {
+      if (seq === participantLoadSeq.current) setParticipantsLoading(false);
+    }
+  }, [event.id, refresh]);
 
   useFocusEffect(useCallback(() => {
     if (showParticipants) {
@@ -2330,7 +2417,8 @@ export default function ScheduledEventSettings({ navigation, event, activeTab, s
           sessions={selected?.sessions ?? []}
           roles={selected?.roles ?? []}
           busy={busy}
-          onLoad={(after, category, sessionId, q) => void loadParticipants(after, category, sessionId, q)}
+          searching={participantsLoading}
+          onLoad={(after, category, sessionId, q, status) => void loadParticipants(after, category, sessionId, q, status)}
           onExport={async (format, chosenFilters) => {
             if (!selected) return;
             try {

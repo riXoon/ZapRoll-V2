@@ -6,6 +6,7 @@ const auth = require('../middleware/authMiddleware');
 const { createRateLimiter } = require('../middleware/rateLimitMiddleware');
 const renderStudentCheckin = require('../views/studentCheckin');
 const { workbookType, categories: summitParticipantCategories, studentPrograms, parseSummitWorkbook } = require('../models/summitWorkbook');
+const { extractStudentNumber, scoreParticipantMatch } = require('../utils/participantSearch');
 const { summitEvaluationTemplate } = require('../models/summitEvaluationTemplate');
 
 const router = express.Router();
@@ -1478,6 +1479,32 @@ router.post('/:id/registration-import/:mode', express.raw({ type: workbookType, 
   } });
 });
 
+const participantSearchStatuses = new Set(['all', 'checked-in', 'pre-reg', 'walk-in']);
+
+function cleanParticipantRow(person) {
+  const {
+    session_registration,
+    student_id,
+    studentId,
+    year_and_section,
+    section,
+    program_section,
+    student_program,
+    ...rest
+  } = person;
+  const resolvedStudentNumber = extractStudentNumber(person) || null;
+  return {
+    ...rest,
+    student_number: resolvedStudentNumber,
+  };
+}
+
+function compareParticipantsByRecency(a, b) {
+  const timeComp = String(b?.created_at || '').localeCompare(String(a?.created_at || ''));
+  if (timeComp !== 0) return timeComp;
+  return String(b?.id || '').localeCompare(String(a?.id || ''));
+}
+
 router.get('/:id/participants', async (req, res) => {
   const event = await eventById(req.params.id);
   if (event.event_mode !== 'scheduled') fail(409, 'Use the historical reports for this event.');
@@ -1491,57 +1518,124 @@ router.get('/:id/participants', async (req, res) => {
   if (sessionFilter && !uuidPattern.test(sessionFilter)) {
     fail(400, 'Choose a valid session.');
   }
-
-  let query = db.from('event_participants').select(
-    'id,full_name,email,source,role_id,created_at,student_number:metadata->>student_number'
-      + (summit ? `,${participantCategoryFields}` : '')
-      + (sessionFilter ? ',session_registration:event_session_registrations!inner(session_id)' : ''),
-  )
-    .eq('event_id', event.id)
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
-    .limit(51);
-  if (sessionFilter) query = query.eq('session_registration.session_id', sessionFilter);
-  if (category !== undefined) query = query.ilike(participantCategoryPath, category);
+  const rawStatus = typeof req.query.status === 'string' && req.query.status.trim()
+    ? req.query.status.trim().toLowerCase() : 'all';
+  if (!participantSearchStatuses.has(rawStatus)) {
+    fail(400, 'Choose a valid participant status filter.');
+  }
+  const statusFilter = rawStatus === 'all' ? undefined : rawStatus;
+  if (req.query.after && !uuidPattern.test(req.query.after)) {
+    fail(400, 'Invalid participant cursor.');
+  }
   const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
-  if (search) {
-    const safe = search.replace(/[%_,()]/g, ' ').trim();
-    if (safe) {
-      const normalizedNumber = safe.replace(/\s+/g, '').replace(/[‐‑‒–—−]/g, '-');
-      const clauses = [
-        `full_name.ilike.%${safe}%`,
-        `email.ilike.%${safe}%`,
-        `metadata->>student_number.ilike.%${safe}%`,
-      ];
-      if (normalizedNumber && normalizedNumber !== safe) {
-        clauses.push(`metadata->>student_number.ilike.%${normalizedNumber}%`);
-      }
-      query = query.or(clauses.join(','));
-    }
-  }
-  if (req.query.after) {
-    if (!uuidPattern.test(req.query.after)) fail(400, 'Invalid participant cursor.');
-    const cursor = await result(db.from('event_participants').select('id,created_at')
-      .eq('event_id', event.id).eq('id', req.query.after).maybeSingle());
-    if (cursor?.created_at) {
-      query = query.or(`created_at.lt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.lt.${cursor.id})`);
-    } else {
-      query = query.lt('id', req.query.after);
-    }
-  }
-  const categoryCounts = summit && category === undefined && !sessionFilter && !req.query.after
+
+  const participantSelect = 'id,full_name,email,source,role_id,created_at,'
+    + 'student_number:metadata->>student_number,student_id:metadata->>student_id,studentId:metadata->>studentId,'
+    + 'year_and_section:metadata->>year_and_section,section:metadata->>section,'
+    + 'program_section:metadata->>program_section,student_program:metadata->>student_program'
+    + (summit ? `,${participantCategoryFields}` : '');
+
+  const categoryCounts = summit && category === undefined && !sessionFilter && !statusFilter && !search && !req.query.after
     ? Promise.all(summitParticipantCategories.map(async label => {
       const count = await countRows(db.from('event_participants').select('id', { count: 'exact', head: true })
         .eq('event_id', event.id).ilike(participantCategoryPath, label));
       return [label, count];
     })).then(Object.fromEntries)
     : undefined;
-  const peopleQuery = result(query).catch(err => {
-    if (sessionFilter && (err?.code === 'PGRST200' || err?.code === '42P01')) return [];
-    throw err;
-  });
-  const [rawPeople, counts] = await Promise.all([peopleQuery, categoryCounts]);
-  const pagePeople = rawPeople.slice(0, 50).map(({ session_registration, ...person }) => person);
+
+  let rawPeople;
+  let totalMatches;
+
+  if (!search && !sessionFilter && !statusFilter) {
+    // Fast cursor-paginated browse path when no search/session/status filter is active
+    let query = db.from('event_participants').select(participantSelect)
+      .eq('event_id', event.id)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(51);
+    if (category !== undefined) query = query.ilike(participantCategoryPath, category);
+    if (req.query.after) {
+      const cursor = await result(db.from('event_participants').select('id,created_at')
+        .eq('event_id', event.id).eq('id', req.query.after).maybeSingle());
+      if (cursor?.created_at) {
+        query = query.or(`created_at.lt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.lt.${cursor.id})`);
+      } else {
+        query = query.lt('id', req.query.after);
+      }
+    }
+    rawPeople = await result(query);
+  } else {
+    // Full-event lookup path: scans all event participants so multi-word names, reordered names,
+    // diacritics, hyphenless student numbers, walk-ins in session rosters, and status filters
+    // never miss a record that exists in the database.
+    const dbFilter = category !== undefined
+      ? q => q.ilike(participantCategoryPath, category)
+      : undefined;
+    const needSessionRegs = Boolean(sessionFilter);
+    const needCheckins = Boolean(sessionFilter || statusFilter === 'checked-in' || statusFilter === 'pre-reg');
+    const sessionEq = sessionFilter ? q => q.eq('session_id', sessionFilter) : undefined;
+
+    const [allRows, sessionRegs, eventCheckins] = await Promise.all([
+      readEventRows('event_participants', participantSelect, event.id, dbFilter),
+      needSessionRegs
+        ? readEventRows('event_session_registrations', 'participant_id,session_id', event.id, sessionEq, 'participant_id').catch(() => [])
+        : Promise.resolve([]),
+      needCheckins
+        ? readEventRows('event_checkins', 'id,participant_id,session_id', event.id, sessionEq).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const checkedInIds = new Set(
+      eventCheckins
+        .filter(c => !sessionFilter || c.session_id === sessionFilter)
+        .map(c => c.participant_id),
+    );
+    const sessionAllowedIds = sessionFilter
+      ? new Set([
+        ...sessionRegs.filter(r => r.session_id === sessionFilter).map(r => r.participant_id),
+        ...checkedInIds,
+      ])
+      : null;
+
+    let candidates = allRows;
+    if (category !== undefined) {
+      const targetCat = category.toLowerCase();
+      candidates = candidates.filter(p => String(p.participant_category || '').trim().toLowerCase() === targetCat);
+    }
+    if (sessionAllowedIds) {
+      candidates = candidates.filter(p => sessionAllowedIds.has(p.id));
+    }
+    if (statusFilter === 'checked-in') {
+      candidates = candidates.filter(p => checkedInIds.has(p.id));
+    } else if (statusFilter === 'pre-reg') {
+      candidates = candidates.filter(p => !checkedInIds.has(p.id) && !String(p.source || '').toLowerCase().includes('walk'));
+    } else if (statusFilter === 'walk-in') {
+      candidates = candidates.filter(p => String(p.source || '').toLowerCase().includes('walk'));
+    }
+
+    if (search) {
+      const scored = [];
+      for (const person of candidates) {
+        const score = scoreParticipantMatch(person, search);
+        if (score > 0) scored.push({ person, score });
+      }
+      scored.sort((a, b) => (b.score - a.score) || compareParticipantsByRecency(a.person, b.person));
+      candidates = scored.map(entry => entry.person);
+    } else {
+      candidates = [...candidates].sort(compareParticipantsByRecency);
+    }
+
+    totalMatches = candidates.length;
+    let startIndex = 0;
+    if (req.query.after) {
+      const idx = candidates.findIndex(p => p.id === req.query.after);
+      startIndex = idx >= 0 ? idx + 1 : candidates.length;
+    }
+    rawPeople = candidates.slice(startIndex, startIndex + 51);
+  }
+
+  const counts = categoryCounts ? await categoryCounts : undefined;
+  const pagePeople = rawPeople.slice(0, 50).map(cleanParticipantRow);
 
   let enrichedPeople = pagePeople;
   if (pagePeople.length > 0) {
@@ -1590,6 +1684,7 @@ router.get('/:id/participants', async (req, res) => {
   res.json({ data: {
     people: enrichedPeople,
     next: rawPeople.length > 50 ? rawPeople[49].id : null,
+    ...(totalMatches !== undefined && { total: totalMatches }),
     ...(summit && { categories: summitParticipantCategories }),
     ...(counts && { categoryCounts: counts }),
   } });
